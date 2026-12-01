@@ -6,7 +6,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer CamTensorIn { vec4 pixels[]; } uCamTensor;
-layout(std430, binding = 1) readonly buffer PrevCamTensorIn { vec4 pixels[]; } uPrevCamTensor;
+layout(std430, binding = 1) buffer SampleHistBuf { vec4 data[]; } uSampleHist;
 layout(std430, binding = 2) readonly buffer SoilPatchIn { vec4 patches[]; } uSoilPatch;
 layout(std430, binding = 3) writeonly buffer FeatS4Out { vec4 feat[]; } uFeatS4;
 layout(std430, binding = 4) writeonly buffer FeatS5Out { vec4 feat[]; } uFeatS5;
@@ -24,18 +24,16 @@ layout(push_constant) uniform BackbonePC {
     vec4 horizon47;
     vec4 horizonSlope03;
     vec4 horizonSlope47;
+  uint samplesPerCell;
+  uint prevHistOffset;
+  uint currHistOffset;
+  uint pad0;
 } pc;
 
 vec3 fetchCurr(uint cam, int x, int y) {
     const int cx = clamp(x, 0, int(pc.camWidth) - 1);
     const int cy = clamp(y, 0, int(pc.camHeight) - 1);
     return uCamTensor.pixels[(cam * pc.camHeight + uint(cy)) * pc.camWidth + uint(cx)].rgb;
-}
-
-vec3 fetchPrev(uint cam, int x, int y) {
-    const int cx = clamp(x, 0, int(pc.camWidth) - 1);
-    const int cy = clamp(y, 0, int(pc.camHeight) - 1);
-    return uPrevCamTensor.pixels[(cam * pc.camHeight + uint(cy)) * pc.camWidth + uint(cx)].rgb;
 }
 
 float satOf(vec3 col) {
@@ -115,13 +113,23 @@ void main() {
     float minObjU = 1.0, maxObjU = 0.0;
     float minObjV = 1.0, maxObjV = 0.0;
     bool hasSubObj = false;
+  const uint cellBase =
+    ((cam * pc.featHeight + fy) * pc.featWidth + fx) * pc.samplesPerCell;
+  uint sampleIdx = 0u;
 
   for (int py = y0; py < y1; py += stepY) {
     for (int px = x0; px < x1; px += stepX) {
       const int spx = min(x1 - 1, px + stepX / 2);
       const int spy = min(y1 - 1, py + stepY / 2);
       const vec3 c = fetchCurr(cam, spx, spy);
-      const vec3 p = fetchPrev(cam, spx, spy);
+      const bool validHistIdx = (sampleIdx < pc.samplesPerCell);
+      const vec3 p = (pc.hasPrevTensor != 0u && validHistIdx)
+        ? uSampleHist.data[pc.prevHistOffset + cellBase + sampleIdx].rgb
+        : vec3(0.0);
+      if (validHistIdx) {
+        uSampleHist.data[pc.currHistOffset + cellBase + sampleIdx] = vec4(c, 0.0);
+      }
+      ++sampleIdx;
       const float uFrac = float(spx) / float(pc.camWidth);
       const float vFrac = float(spy) / float(pc.camHeight);
       const float camHorizV =

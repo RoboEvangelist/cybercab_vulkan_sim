@@ -55,8 +55,9 @@ private:
     float nmsIouThresh_ = 0.45f;
     float maxRangeM_ = 65.0f;
     float lowConfThresh_ = 0.24f;
-  bool isV15_ = false;
-    VkDeviceSize tensorBytes_ = 0;
+    bool isV15_ = false;
+    uint32_t samplesPerCell_ = 64u;
+    uint32_t cellHistElemsPerSlot_ = 0u;
 
     VulkanComputePipeline backbonePipe_;
     VulkanComputePipeline detrEncPipe_;
@@ -66,7 +67,7 @@ private:
     VkDescriptorSet encSet_ = VK_NULL_HANDLE;
     VkDescriptorSet decSet_ = VK_NULL_HANDLE;
 
-    VulkanBuffer prevCamTensorSSBO_;
+    VulkanBuffer sampleHistSSBO_;
     VulkanBuffer featS4SSBO_;
     VulkanBuffer featS5SSBO_;
     VulkanBuffer encMemorySSBO_;
@@ -75,6 +76,8 @@ private:
 
     const VulkanBuffer* currCamTensorRef_ = nullptr;
     const VulkanBuffer* soilPatchRef_ = nullptr;
+    mutable uint32_t currHistSlot_ = 0u;
+    mutable uint32_t prevHistSlot_ = 1u;
     mutable bool hasPrevTensor_ = false;
     std::array<float, 8> camHorizonV_{0.462f, 0.462f, 0.476f, 0.465f, 0.465f, 0.469f, 0.469f, 0.464f};
     std::array<float, 8> camHorizonSlope_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};

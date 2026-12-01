@@ -23,7 +23,27 @@ struct BackbonePC {
     Vec4 horizon47;
     Vec4 horizonSlope03;
     Vec4 horizonSlope47;
+  uint32_t samplesPerCell;
+  uint32_t prevHistOffset;
+  uint32_t currHistOffset;
+  uint32_t pad0;
 };
+static_assert(sizeof(BackbonePC) <= 128u,
+              "BackbonePC exceeds Vulkan 128-byte push constant guarantee");
+
+uint32_t computeMaxAxisSteps(int camDim, int featDim) {
+  constexpr int kMaxCellSteps = 8;
+  uint32_t maxIter = 1u;
+  for (int f = 0; f < featDim; ++f) {
+    const int p0 = (f * camDim) / featDim;
+    const int p1 = ((f + 1) * camDim) / featDim;
+    const int span = std::max(1, p1 - p0);
+    const int step = std::max(1, span / kMaxCellSteps);
+    const uint32_t iters = static_cast<uint32_t>((span + step - 1) / step);
+    maxIter = std::max(maxIter, iters);
+  }
+  return maxIter;
+}
 
 struct DetrEncPC {
     uint32_t featW;
@@ -124,15 +144,14 @@ void BackboneRTDETR::init(const VulkanContext& ctx, const SimConfig& cfg,
     VkDeviceSize detOutBytes = static_cast<VkDeviceSize>(8 * numQueries_ * 2) * sizeof(Vec4);
 
     featS4SSBO_.create(*ctx_, s4Bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     featS5SSBO_.create(*ctx_, s5Bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     encMemorySSBO_.create(*ctx_, s4Bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     queryInitSSBO_.create(*ctx_, qInitBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    detrOutSSBO_.create(*ctx_, detOutBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    detrOutSSBO_.createHostReadback(*ctx_, detOutBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     detrRawScratch_.resize(static_cast<size_t>(8 * numQueries_ * 2));
     camCandsScratch_.reserve(static_cast<size_t>(numQueries_));
     keptScratch_.reserve(static_cast<size_t>(numQueries_));
@@ -151,17 +170,24 @@ void BackboneRTDETR::updateCameraTensorBinding(const VulkanBuffer& camTensorSSBO
     if (!ctx_) return;
   camW_ = std::max(1, camW);
   camH_ = std::max(1, camH);
-    hasPrevTensor_ = false;
-    currCamTensorRef_ = &camTensorSSBO;
-    tensorBytes_ = static_cast<VkDeviceSize>(8 * camW * camH * 4) * sizeof(float);
-    prevCamTensorSSBO_.create(*ctx_, tensorBytes_, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  VkCommandBuffer cmd = ctx_->beginSingleTimeCommands();
-  vkCmdFillBuffer(cmd, prevCamTensorSSBO_.handle(), 0, tensorBytes_, 0u);
-  ctx_->endSingleTimeCommands(cmd);
+  hasPrevTensor_ = false;
+  currHistSlot_ = 0u;
+  prevHistSlot_ = 1u;
+  currCamTensorRef_ = &camTensorSSBO;
+  const uint32_t maxSx = computeMaxAxisSteps(camW_, featW_);
+  const uint32_t maxSy = computeMaxAxisSteps(camH_, featH_);
+  samplesPerCell_ = std::max(1u, maxSx * maxSy);
+  cellHistElemsPerSlot_ = static_cast<uint32_t>(8 * featW_ * featH_) * samplesPerCell_;
+  const VkDeviceSize histBytes =
+    static_cast<VkDeviceSize>(2u) * cellHistElemsPerSlot_ * sizeof(Vec4);
+  if (sampleHistSSBO_.handle() == VK_NULL_HANDLE ||
+      sampleHistSSBO_.size() < histBytes) {
+    sampleHistSSBO_.create(*ctx_, histBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  }
 
     VkDescriptorBufferInfo b0 = currCamTensorRef_->descriptorInfo();
-    VkDescriptorBufferInfo b1 = prevCamTensorSSBO_.descriptorInfo();
+    VkDescriptorBufferInfo b1 = sampleHistSSBO_.descriptorInfo();
     VkDescriptorBufferInfo b2 = soilPatchRef_->descriptorInfo();
     VkDescriptorBufferInfo b3 = featS4SSBO_.descriptorInfo();
     VkDescriptorBufferInfo b4 = featS5SSBO_.descriptorInfo();
@@ -198,7 +224,9 @@ void BackboneRTDETR::updateCameraTensorBinding(const VulkanBuffer& camTensorSSBO
 }
 
 void BackboneRTDETR::resetHistory() {
-    hasPrevTensor_ = false;
+  hasPrevTensor_ = false;
+  currHistSlot_ = 0u;
+  prevHistSlot_ = 1u;
 }
 
 void BackboneRTDETR::updateHorizonFromRig(const CameraRigRenderer& rig) {
@@ -241,10 +269,12 @@ void BackboneRTDETR::updateHorizonFromRig(const CameraRigRenderer& rig) {
 void BackboneRTDETR::destroy() {
     if (!ctx_) return;
     hasPrevTensor_ = false;
+    currHistSlot_ = 0u;
+    prevHistSlot_ = 1u;
     backbonePipe_.destroy();
     detrEncPipe_.destroy();
     detrDecPipe_.destroy();
-    prevCamTensorSSBO_.destroy();
+    sampleHistSSBO_.destroy();
     featS4SSBO_.destroy();
     featS5SSBO_.destroy();
     encMemorySSBO_.destroy();
@@ -266,7 +296,11 @@ void BackboneRTDETR::recordBackbone(VkCommandBuffer cmd, int camW, int camH) con
         {camHorizonV_[0], camHorizonV_[1], camHorizonV_[2], camHorizonV_[3]},
         {camHorizonV_[4], camHorizonV_[5], camHorizonV_[6], camHorizonV_[7]},
         {camHorizonSlope_[0], camHorizonSlope_[1], camHorizonSlope_[2], camHorizonSlope_[3]},
-        {camHorizonSlope_[4], camHorizonSlope_[5], camHorizonSlope_[6], camHorizonSlope_[7]}
+        {camHorizonSlope_[4], camHorizonSlope_[5], camHorizonSlope_[6], camHorizonSlope_[7]},
+      samplesPerCell_,
+      prevHistSlot_ * cellHistElemsPerSlot_,
+      currHistSlot_ * cellHistElemsPerSlot_,
+      0u
     };
     uint32_t gx = (featW_ + 7) / 8;
     uint32_t gy = (featH_ + 7) / 8;
@@ -303,10 +337,13 @@ void BackboneRTDETR::recordRTDETR(VkCommandBuffer cmd) const {
 }
 
 void BackboneRTDETR::copyCurrToPrevTensor(VkCommandBuffer cmd) const {
-    if (!currCamTensorRef_ || tensorBytes_ == 0) return;
-    VkBufferCopy copy{0, 0, tensorBytes_};
-    vkCmdCopyBuffer(cmd, currCamTensorRef_->handle(), prevCamTensorSSBO_.handle(), 1, &copy);
-    hasPrevTensor_ = true;
+  if (sampleHistSSBO_.handle() == VK_NULL_HANDLE || cellHistElemsPerSlot_ == 0u) {
+    return;
+  }
+  cmdComputeBarrier(cmd);
+  prevHistSlot_ = currHistSlot_;
+  currHistSlot_ ^= 1u;
+  hasPrevTensor_ = true;
 }
 
 void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
@@ -318,8 +355,16 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
     out3D.clear();
     raw3dScratch_.clear();
 
-    detrRawScratch_.resize(static_cast<size_t>(8 * numQueries_ * 2));
-    detrOutSSBO_.downloadVector(detrRawScratch_);
+    const size_t expectedDetrCount = static_cast<size_t>(8 * numQueries_ * 2);
+    const Vec4* detrRawPtr = nullptr;
+    if (detrOutSSBO_.isHostCached() && detrOutSSBO_.mappedData()) {
+      detrOutSSBO_.invalidateCache();
+      detrRawPtr = static_cast<const Vec4*>(detrOutSSBO_.mappedData());
+    } else {
+      detrRawScratch_.resize(expectedDetrCount);
+      detrOutSSBO_.downloadVector(detrRawScratch_);
+      detrRawPtr = detrRawScratch_.data();
+    }
 
     const float sinEgo = std::sin(ego.yaw);
     const float cosEgo = std::cos(ego.yaw);
@@ -328,8 +373,8 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
         camCandsScratch_.clear();
         for (int q = 0; q < numQueries_; ++q) {
             const int base = (c * numQueries_ + q) * 2;
-            const Vec4& box = detrRawScratch_[base + 0];
-            const Vec4& meta = detrRawScratch_[base + 1];
+            const Vec4& box = detrRawPtr[base + 0];
+            const Vec4& meta = detrRawPtr[base + 1];
             if (meta.x < lowConfThresh_) continue;
 
             Detection2D d;
