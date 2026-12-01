@@ -231,6 +231,7 @@ add_executable(cybercab_tests
     tests/test_fmea_phase1_phase2_regressions.cpp
     tests/test_fmea_phase3_phase5_regressions.cpp
     tests/test_perf_optimizations_parity.cpp
+    tests/test_gaussian_empty_space_placement.cpp
 )
 add_dependencies(cybercab_tests compile_shaders)
 target_link_libraries(cybercab_tests PRIVATE
