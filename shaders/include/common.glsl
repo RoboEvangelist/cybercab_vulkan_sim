@@ -30,13 +30,26 @@ vec2 brownConradyDistort(vec2 xu, vec4 d) {
     return xu * radial + brownConradyTangential(xu, d);
 }
 
-// Fixed-point inversion of the forward model (4 iterations is sub-pixel for |k1| < 0.3).
+// 5-iteration damped 2D Newton-Raphson inversion of Brown-Conrady distortion.
 vec2 brownConradyUndistort(vec2 xd, vec4 d) {
     vec2 xu = xd;
-    for (int it = 0; it < 4; ++it) {
-        float r2 = dot(xu, xu);
-        float radial = 1.0 + d.x * r2 + d.y * r2 * r2;
-        xu = (xd - brownConradyTangential(xu, d)) / max(radial, 0.35);
+    for (int it = 0; it < 5; ++it) {
+        const float x = xu.x;
+        const float y = xu.y;
+        const float r2 = x * x + y * y;
+        const float rad = 1.0 + d.x * r2 + d.y * r2 * r2;
+        const float dRad = d.x + 2.0 * d.y * r2;
+        const float fx = x * rad + 2.0 * d.z * x * y + d.w * (r2 + 2.0 * x * x) - xd.x;
+        const float fy = y * rad + d.z * (r2 + 2.0 * y * y) + 2.0 * d.w * x * y - xd.y;
+        const float j00 = rad + 2.0 * x * x * dRad + 2.0 * d.z * y + 6.0 * d.w * x;
+        const float j01 = 2.0 * x * y * dRad + 2.0 * d.z * x + 2.0 * d.w * y;
+        const float j11 = rad + 2.0 * y * y * dRad + 6.0 * d.z * y + 2.0 * d.w * x;
+        const float det = j00 * j11 - j01 * j01;
+        if (abs(det) < 1e-6) break;
+        const float stepX = clamp((j11 * fx - j01 * fy) / det, -0.35, 0.35);
+        const float stepY = clamp((-j01 * fx + j00 * fy) / det, -0.35, 0.35);
+        xu.x -= stepX;
+        xu.y -= stepY;
     }
     return xu;
 }

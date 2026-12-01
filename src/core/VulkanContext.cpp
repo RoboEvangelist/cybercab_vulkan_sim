@@ -6,8 +6,13 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <vector>
+
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 namespace cybercab {
 
@@ -38,6 +43,33 @@ bool checkValidationLayerSupport(const char* layerName) {
     return false;
 }
 
+// Pin NVIDIA ICD TLS slots and keep one lightweight loader instance alive for the process
+// so destroying the last VkInstance across GTest suites never triggers dlclose/re-dlopen
+// exhaustion of libGLX_nvidia.so.0 TLS keys after ~18 cycles.
+void ensureProcessVulkanIcdPinned() {
+  static std::once_flag once;
+  std::call_once(once, []() {
+#ifdef __linux__
+    void* icdHandle = dlopen("libGLX_nvidia.so.0", RTLD_LAZY | RTLD_NODELETE);
+    (void)icdHandle;
+#endif
+    static VkInstance s_icdKeepAliveInstance = VK_NULL_HANDLE;
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "CybercabVkKeepAlive";
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.pEngineName = "CybercabVkEngine";
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ci.pApplicationInfo = &appInfo;
+    if (vkCreateInstance(&ci, nullptr, &s_icdKeepAliveInstance) != VK_SUCCESS) {
+      s_icdKeepAliveInstance = VK_NULL_HANDLE;
+    }
+  });
+}
+
 } // namespace
 
 VulkanContext::~VulkanContext() {
@@ -46,6 +78,7 @@ VulkanContext::~VulkanContext() {
 
 void VulkanContext::init(bool enableValidation, SDL_Window* window) {
     if (initialized_) return;
+    ensureProcessVulkanIcdPinned();
     validationIssueCount_.store(0, std::memory_order_relaxed);
     constexpr int kMaxGpuProbeAttempts = 6;
     for (int attempt = 0; attempt < kMaxGpuProbeAttempts; ++attempt) {

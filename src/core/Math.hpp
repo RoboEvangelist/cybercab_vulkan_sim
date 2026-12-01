@@ -258,20 +258,29 @@ inline Vec2 distortNormalized(float xu, float yu, const std::array<float, 4>& d)
     return {xd, yd};
 }
 
-// Fixed-point iterative Brown-Conrady undistortion in normalized camera coordinates.
-// iterations = 4 reproduces brownConradyUndistort() in shaders/include/common.glsl bit-for-bit in form.
-inline Vec2 undistortNormalized(float xd, float yd, const std::array<float, 4>& d, int iterations = 6) {
-    float xu = xd;
-    float yu = yd;
-    for (int it = 0; it < iterations; ++it) {
-        const float r2 = xu * xu + yu * yu;
-        const float rad = 1.0f + d[0] * r2 + d[1] * r2 * r2;
-        const float dxT = 2.0f * d[2] * xu * yu + d[3] * (r2 + 2.0f * xu * xu);
-        const float dyT = d[2] * (r2 + 2.0f * yu * yu) + 2.0f * d[3] * xu * yu;
-        xu = (xd - dxT) / std::max(rad, 0.35f);
-        yu = (yd - dyT) / std::max(rad, 0.35f);
-    }
-    return {xu, yu};
+// Damped 2D Newton-Raphson Brown-Conrady undistortion in normalized camera coordinates.
+// Matches brownConradyUndistort() in shaders/include/common.glsl.
+inline Vec2 undistortNormalized(float xd, float yd, const std::array<float, 4>& d, int iterations = 5) {
+  float x = xd;
+  float y = yd;
+  const int nIter = std::max(1, iterations);
+  for (int it = 0; it < nIter; ++it) {
+    const float r2 = x * x + y * y;
+    const float rad = 1.0f + d[0] * r2 + d[1] * r2 * r2;
+    const float dRad = d[0] + 2.0f * d[1] * r2;
+    const float fx = x * rad + 2.0f * d[2] * x * y + d[3] * (r2 + 2.0f * x * x) - xd;
+    const float fy = y * rad + d[2] * (r2 + 2.0f * y * y) + 2.0f * d[3] * x * y - yd;
+    const float j00 = rad + 2.0f * x * x * dRad + 2.0f * d[2] * y + 6.0f * d[3] * x;
+    const float j01 = 2.0f * x * y * dRad + 2.0f * d[2] * x + 2.0f * d[3] * y;
+    const float j11 = rad + 2.0f * y * y * dRad + 6.0f * d[2] * y + 2.0f * d[3] * x;
+    const float det = j00 * j11 - j01 * j01;
+    if (std::abs(det) < 1e-6f) break;
+    const float stepX = clampf((j11 * fx - j01 * fy) / det, -0.35f, 0.35f);
+    const float stepY = clampf((-j01 * fx + j00 * fy) / det, -0.35f, 0.35f);
+    x -= stepX;
+    y -= stepY;
+  }
+  return {x, y};
 }
 
 } // namespace cybercab

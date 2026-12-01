@@ -439,8 +439,9 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
                               : tHeight;
 
             float tEst = tSize;
-            const float planeY = (d.semantic == SemanticClass::Pedestrian) ? ((spec.hfovDeg < 40.0f) ? 0.80f : 0.76f) :
-                                 isTallTruck ? 0.35f : 0.0f;
+            const float planeY = (d.semantic == SemanticClass::Pedestrian)
+              ? ((spec.hfovDeg < 40.0f) ? 0.80f : 0.76f)
+              : (isTallTruck ? 0.35f : 0.0f);
             if (d.semantic != SemanticClass::SignalSign) {
                 const float maxCenterY = isTallTruck ? 0.085f : (d.hNorm < 0.11f ? 0.005f : 0.025f);
                 const float maxBotRayY = isTallTruck ? 0.025f : -0.003f;
@@ -642,6 +643,13 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
                     radGate = std::max(radGate, 6.2f + 0.25f * rayLen);
                 }
             }
+      if (cand.semantic == SemanticClass::Vehicle &&
+          keep.semantic == SemanticClass::Vehicle &&
+          keepIsSharp && !isBorderClippedX(keep.det2d) && candClipX &&
+          keep.score >= cfg.rtdetrHighConfThresh &&
+          cand.score < cfg.rtdetrHighConfThresh) {
+        latGate = std::max(latGate, 3.2f);
+      }
       const bool candClippedOrSat =
         candClipX || candTeleCloseSliver || candCloseTele ||
         ((candFov < kTeleMaxFovDeg) &&

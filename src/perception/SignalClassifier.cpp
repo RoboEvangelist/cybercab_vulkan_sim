@@ -49,6 +49,7 @@ float yellowBulbScore(float r, float g, float b) {
 }
 
 float greenBulbScore(float r, float g, float b) {
+  if (b > g + 0.08f && g < 0.78f) return 0.0f;
   const float base = std::max(0.0f, g - r);
   const float cyanBoost = std::max(0.0f, g + kGrnBlueMix * b - r);
   return base + kGrnGain * cyanBoost;
@@ -133,9 +134,10 @@ SignalObs VisionSignalClassifier::classifyHeadFromRgba(
     return obs;
   }
   const float fx = rig.cameraMatrices(cam).intr.fx;
+  const int maxPatchRad = std::max(kMaxPatchRad, w / 48);
   const int rad = std::clamp(
     static_cast<int>(std::lround(kBulbRadM * fx / std::max(kMinDepthM, depth))),
-    kMinPatchRad, kMaxPatchRad);
+    kMinPatchRad, maxPatchRad);
   const float bulbOffsetY[kBulbCount] = {kBulbOffYM, 0.0f, -kBulbOffYM};
   float energies[kBulbCount]{};
   for (int k = 0; k < kBulbCount; ++k) {
@@ -159,19 +161,41 @@ std::vector<SignalObs> VisionSignalClassifier::classifyWorldHeadsFromRig(
   const auto rgbaMain = rig.downloadCameraRGBA(kCamMain);
   std::vector<SignalObs> out;
   out.reserve(heads.size());
+  constexpr int kCamWide = 2;
+  std::vector<uint8_t> rgbaWide;
+  bool wideLoaded = false;
   for (size_t i = 0; i < heads.size(); ++i) {
     const int headId = static_cast<int>(i);
     const SignalObs oTele = classifyHeadFromRgba(rgbaTele, w, h, rig, kCamTele,
                                                  heads[i], headId);
-    if (oTele.visible && oTele.confidence >= kTeleMinConf) {
+    if (oTele.visible && oTele.rawState != SignalState::Unknown &&
+        oTele.confidence >= kTeleMinConf) {
       out.push_back(oTele);
       continue;
     }
     const SignalObs oMain = classifyHeadFromRgba(rgbaMain, w, h, rig, kCamMain,
                                                  heads[i], headId);
-    const bool pickMain =
-      oMain.visible && (!oTele.visible || oMain.confidence >= oTele.confidence);
-    out.push_back(pickMain ? oMain : oTele);
+    if (oMain.visible && oMain.rawState != SignalState::Unknown &&
+        (!oTele.visible || oTele.rawState == SignalState::Unknown ||
+         oMain.confidence >= oTele.confidence)) {
+      out.push_back(oMain);
+      continue;
+    }
+    if (oTele.visible && oTele.rawState != SignalState::Unknown) {
+      out.push_back(oTele);
+      continue;
+    }
+    if (!wideLoaded) {
+      rgbaWide = rig.downloadCameraRGBA(kCamWide);
+      wideLoaded = true;
+    }
+    const SignalObs oWide = classifyHeadFromRgba(rgbaWide, w, h, rig, kCamWide,
+                                                 heads[i], headId);
+    if (oWide.visible && oWide.rawState != SignalState::Unknown) {
+      out.push_back(oWide);
+    } else {
+      out.push_back(oMain.visible ? oMain : (oWide.visible ? oWide : oTele));
+    }
   }
   return out;
 }

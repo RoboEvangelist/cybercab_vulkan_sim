@@ -122,8 +122,9 @@ inline CalibParams paramsForCondition(bool isNightGlare, float camSoilProb,
   CalibParams p = isNightGlare ? kNightCalib : kDayCalib;
   const float sw =
     clampf((camSoilProb - kSoilBlendStart) / kSoilBlendSpan, 0.0f, 1.0f);
-  p.temperature = lerpf(p.temperature, kSoiledCalib.temperature, sw);
-  p.bias = lerpf(p.bias, kSoiledCalib.bias, sw);
+  p.temperature +=
+    sw * std::max(0.0f, kSoiledCalib.temperature - kDayCalib.temperature);
+  p.bias += sw * (kSoiledCalib.bias - kDayCalib.bias);
   if (corrobCamCount >= kMinCorrobCams) {
     const int bonusCnt = std::min(kMaxCorrobBonus, corrobCamCount - 1);
     p.bias += kCorrobBiasStep * static_cast<float>(bonusCnt);

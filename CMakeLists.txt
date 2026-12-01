@@ -81,6 +81,7 @@ target_link_libraries(cybercab_core PUBLIC
     ${SDL2_LIBRARIES}
     ${YAMLCPP_LIBRARIES}
     ${JSONCPP_LIBRARIES}
+    ${CMAKE_DL_LIBS}
 )
 
 add_library(cybercab_world SHARED

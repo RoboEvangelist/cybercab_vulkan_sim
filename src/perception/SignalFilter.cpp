@@ -63,6 +63,9 @@ SignalState stepAsymmetricFsm(SignalState current, const SignalObs& obs,
                               const std::array<float, kNumStates>& belief,
                               int& greenStreak, int& redStreak) {
   const SignalState raw = obs.rawState;
+  if (raw != SignalState::Green) {
+    greenStreak = 0;
+  }
   const bool fastRed =
     (obs.confidence >= SignalTemporalFilter::kFastRedConf) ||
     (belief[kIdxRed] >= SignalTemporalFilter::kRedHmmMinProb);

@@ -77,7 +77,8 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
   }
   const int blindedFwdCams = safety::countSoiledForwardCameras(perc.soilCameras);
   const bool forwardRedundancyLost = (blindedFwdCams >= safety::kNumForwardCameras);
-  const bool degradedSoilCaution = (blindedFwdCams == 2);
+  const bool degradedSoilCaution =
+    (blindedFwdCams == 2) && safety::isCameraBlinded(perc.soilCameras[5]);
 
     candVoxScratch_.clear();
     const float candMaxRadSq = (lookaheadDist + 10.0f) * (lookaheadDist + 10.0f);
@@ -233,8 +234,15 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
                                      tr.worldPos.z + tr.worldVel.z * 1.50f, sFut, dLatFut, ftX, ftZ);
         }
         const bool isPed = (tr.semantic == SemanticClass::Pedestrian);
-        const float latLimNow = isPed ? ((fwdDist < 12.0f) ? 1.72f : 1.55f) : (ego.hx + latProj + 0.32f);
-        const float latLimFut = isPed ? 1.60f : (ego.hx + latProj + 0.25f);
+        const float crossSin = std::abs(-sxTr * tZ + czTr * tX);
+        const float latLimNow = isPed
+          ? ((fwdDist < 12.0f) ? 1.72f : 1.55f)
+          : ((crossSin > 0.65f) ? (ego.hx + latProj + 0.25f)
+                                : (1.35f + clampf(latProj - 0.90f, 0.0f, 0.45f)));
+        const float latLimFut = isPed
+          ? 1.60f
+          : ((crossSin > 0.65f) ? (ego.hx + latProj + 0.20f)
+                                : (1.30f + clampf(latProj - 0.90f, 0.0f, 0.45f)));
         const bool inNow = (dLatTr < latLimNow);
         const bool approachingCorridor = (dLatFut < latLimFut && dLatFut < dLatTr - 0.08f && trSpd > 0.25f);
         if (fwdDist > -0.6f && fwdDist < 30.0f && (inNow || approachingCorridor)) {
@@ -245,12 +253,16 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
                     : std::min(desiredSpeed, std::sqrt(5.0f * (fwdDist - rssDist)));
                 if (fwdDist <= rssDist * 0.85f && ego.speed > 0.4f) aebTriggered = true;
             } else if (fwdDist <= rssDist) {
+              const float latDist = std::max(
+                0.0f, dLatTr - clampf(latProj - 0.90f, 0.0f, 0.45f));
+              if (bestLeadGap < 12.0f || latDist < 1.25f || crossSin > 0.65f) {
                 desiredSpeed = 0.0f;
                 behavior = "FOLLOWING_LEAD";
                 if ((fwdDist < rssDist * 0.72f && ego.speed > vAlong + 1.2f) ||
                     (fwdDist < 1.85f && ego.speed > 0.15f)) {
-                    aebTriggered = true;
+                  aebTriggered = true;
                 }
+              }
             } else if (bestLeadGap < 18.0f) {
                 behavior = "FOLLOWING_LEAD";
                 desiredSpeed = std::min(desiredSpeed, std::max(0.0f, vAlong) + (fwdDist - rssDist) * 0.45f);
@@ -264,7 +276,8 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
             v.sem == SemanticClass::SignalSign || v.sem == SemanticClass::Curb ||
             v.confidence <= 0.52f) continue;
         if (v.sem == SemanticClass::Static &&
-            (!v15::isGroundedStaticVoxel(v) || !v15::isOnRoadBlockingStaticVoxel(world, v))) continue;
+            (bestLeadGap >= 12.0f || !v15::isGroundedStaticVoxel(v) ||
+             !v15::isOnRoadBlockingStaticVoxel(world, v))) continue;
         const float vdx = v.wx - ego.pos.x, vdz = v.wz - ego.pos.z;
         if (vdx * vdx + vdz * vdz > maxVoxCorrRadSq) continue;
         float fwd = 0.0f, lat = 0.0f, vtX = sinEgo, vtZ = cosEgo;

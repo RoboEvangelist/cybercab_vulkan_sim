@@ -50,12 +50,14 @@ inline void applyDetectionCorroboration(Detection3D& keep,
   const int newCount = std::max(kMinCorrobCams, popcountMask(merged));
   keep.corroboratingCamMask = merged;
   if (newCount > keep.corroboratingCamCount) {
+    const int delta = newCount - keep.corroboratingCamCount;
     keep.corroboratingCamCount = newCount;
-    keep.score =
-      std::min(kMaxCorrobScore, keep.score + kCorrobScoreBoost * cand.score);
+    keep.score = std::min(
+      kMaxCorrobScore,
+      keep.score + kCorrobScoreBoost * cand.score * static_cast<float>(delta));
     keep.epistemicSigma = std::max(
       keep.epistemicSigma * kMinCorrobSigmaFloor,
-      keep.epistemicSigma * kCorrobSigmaFactor);
+      keep.epistemicSigma * std::pow(kCorrobSigmaFactor, static_cast<float>(delta)));
   }
 }
 
@@ -69,9 +71,11 @@ inline void applyTrackCorroboration(Track3D& track, const Detection3D& det) {
   const int newCount = std::max(kMinCorrobCams, popcountMask(merged));
   track.corroboratingCamMask = merged;
   if (newCount > track.corroboratingCamCount) {
+    const int delta = newCount - track.corroboratingCamCount;
     track.corroboratingCamCount = newCount;
-    track.score =
-      std::min(kMaxCorrobScore, track.score + kCorrobScoreBoost * det.score);
+    track.score = std::min(
+      kMaxCorrobScore,
+      track.score + kCorrobScoreBoost * det.score * static_cast<float>(delta));
   }
 }
 

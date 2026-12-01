@@ -958,11 +958,11 @@ void WorldEngine::stepEgoAndPhysics(float dt, const PlannerCommand& cmd, const M
   };
 
   if (ego_.aebActive) {
-    ego_.steerAngle = lerpf(ego_.steerAngle, 0.0f, clampf(6.0f * safeDt, 0.0f, 1.0f));
     if (ego_.speed >= 0.0f) {
       ego_.accel = -cfg_.rssABrakeAebMs2;
       ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * safeDt);
     } else {
+      ego_.steerAngle = lerpf(ego_.steerAngle, 0.0f, clampf(6.0f * safeDt, 0.0f, 1.0f));
       ego_.accel = cfg_.rssABrakeAebMs2;
       ego_.speed = std::min(0.0f, ego_.speed + ego_.accel * safeDt);
     }

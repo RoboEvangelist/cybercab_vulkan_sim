@@ -449,10 +449,13 @@ void ByteTracker::update(float dt, const EgoState& ego, const std::vector<Detect
 
     for (size_t t = 0; t < tracks_.size(); ++t) {
         if (!trackMatchedScratch_[t]) {
-      const float maxLostForTrack =
-        (tracks_[t].pub.hits <= 2 && tracks_[t].pub.corroboratingCamCount < 2)
-          ? std::min(cfg_.btMaxTimeLostSec, 0.38f)
-          : cfg_.btMaxTimeLostSec;
+          const bool corrobPedHold =
+            (tracks_[t].pub.semantic == SemanticClass::Pedestrian) &&
+            (tracks_[t].pub.hits >= 2) &&
+            (tracks_[t].pub.corroboratingCamCount >= 2);
+          const float maxLostForTrack = (tracks_[t].pub.hits <= 3)
+            ? std::min(cfg_.btMaxTimeLostSec, corrobPedHold ? 0.55f : 0.38f)
+            : cfg_.btMaxTimeLostSec;
             if (tracks_[t].pub.state == TrackState::Tentative) {
                 tracks_[t].pub.state = TrackState::Removed;
             } else if (tracks_[t].pub.timeSinceUpdateSec > maxLostForTrack) {
@@ -555,7 +558,10 @@ void ByteTracker::exportTrackPriorsGpu(const EgoState& ego, std::vector<TrackPri
         g.posVel = {egoX, egoY, tr.x[2], tr.x[3]};
         g.sizeMeta = {tr.pub.halfExtents.x, tr.pub.halfExtents.z,
                       static_cast<float>(static_cast<int>(tr.pub.semantic)), tr.pub.posSigmaM};
-        g.yawValid = {tr.pub.yaw, tr.pub.score, static_cast<float>(tr.pub.trackId), 1.0f};
+        const float priorScore = (tr.pub.state == TrackState::Lost)
+          ? (tr.pub.score * std::exp(-1.5f * tr.pub.timeSinceUpdateSec))
+          : tr.pub.score;
+        g.yawValid = {tr.pub.yaw, priorScore, static_cast<float>(tr.pub.trackId), 1.0f};
         out[idx++] = g;
     }
 }

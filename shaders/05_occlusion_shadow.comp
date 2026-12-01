@@ -48,7 +48,8 @@ void main() {
     if (r < 3.5 || r > 36.0) return;
 
     // Only cast into currently empty/low-confidence cells at ground level
-    if (st0.y >= 0.25) return;
+    const uint curSem = uint(round(st0.x));
+    if (st0.y >= 0.25 || (curSem != 0u && curSem != 7u && st0.y > 0.12)) return;
 
     // March inward from sensor origin (1.2, 0.0) toward (egoX, egoY) looking for tall occluders
     vec2 dir = vec2(egoX - 1.2, egoY) / r;

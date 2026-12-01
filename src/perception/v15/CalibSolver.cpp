@@ -5,7 +5,7 @@
 namespace cybercab::v15::calib {
 namespace {
 constexpr float kMinCoher = 0.75f, kMinTileMag = 0.35f, kMinElevSin = 0.05f, kMaxVertDot = 0.26f;
-constexpr int kIspUndistortIters = 4; // must match brownConradyUndistort() used by cam_isp_soil.comp
+constexpr int kIspUndistortIters = 5; // must match brownConradyUndistort() used by cam_isp_soil.comp
 
 using Node = CalibChainNode;
 
