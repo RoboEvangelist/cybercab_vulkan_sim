@@ -75,6 +75,11 @@ private:
     mutable std::vector<OBB> gtDynScratch_;
     mutable std::vector<OBB> gtInRangeScratch_;
 
+    void prepareFrameCpu(const WorldEngine& world, float dt,
+                         PerceptionFrameOutput& out);
+    void recordBatch1Gpu(VkCommandBuffer cmd, const CameraRigRenderer& rig,
+                         float dt, GpuProfiler* profiler);
+
     EvalMetrics evaluateAgainstGroundTruth(const WorldEngine& world, const PerceptionFrameOutput& out) const;
 };
 

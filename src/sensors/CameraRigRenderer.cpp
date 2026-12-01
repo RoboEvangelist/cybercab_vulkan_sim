@@ -390,16 +390,18 @@ void CameraRigRenderer::uploadDynamicWorld(const WorldEngine& world, bool includ
     dynamicIB_.upload(dynIndicesScratch_.data(), ibBytes);
 }
 
-void CameraRigRenderer::renderAllCameras(const WorldEngine& world, const SimConfig& cfg,
-                                         float timeSec, GpuProfiler* profiler) {
-    uploadDynamicWorld(world);
-    const Mat4 worldFromSprung = world.getEgoSprungWorldMatrix();
+void CameraRigRenderer::recordRenderAllCameras(VkCommandBuffer cmd,
+                                               const WorldEngine& world,
+                                               const SimConfig& cfg,
+                                               float timeSec,
+                                               GpuProfiler* profiler) {
+  uploadDynamicWorld(world);
+  const Mat4 worldFromSprung = world.getEgoSprungWorldMatrix();
 
-    VkCommandBuffer cmd = ctx_->beginSingleTimeCommands();
-    if (profiler) {
-        profiler->reset(cmd);
-        profiler->beginStage(cmd, "1_cam_render", VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
-    }
+  if (profiler) {
+    profiler->reset(cmd);
+    profiler->beginStage(cmd, "1_cam_render", VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+  }
 
     VkViewport vp{0.0f, 0.0f, static_cast<float>(camWidth_), static_cast<float>(camHeight_), 0.0f, 1.0f};
     VkRect2D sc{{0, 0}, {static_cast<uint32_t>(camWidth_), static_cast<uint32_t>(camHeight_)}};
@@ -555,9 +557,15 @@ void CameraRigRenderer::renderAllCameras(const WorldEngine& world, const SimConf
     cmdComputeBarrier(cmd);
 
     if (profiler) {
-        profiler->endStage(cmd, "1b_isp_soil", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      profiler->endStage(cmd, "1b_isp_soil", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-    ctx_->endSingleTimeCommands(cmd);
+}
+
+void CameraRigRenderer::renderAllCameras(const WorldEngine& world, const SimConfig& cfg,
+                                         float timeSec, GpuProfiler* profiler) {
+  VkCommandBuffer cmd = ctx_->beginSingleTimeCommands();
+  recordRenderAllCameras(cmd, world, cfg, timeSec, profiler);
+  ctx_->endSingleTimeCommands(cmd);
 }
 
 bool CameraRigRenderer::projectWorldToPixel(int camIdx, const Vec3& worldPt, Vec2& outPx, float& outDepth) const {

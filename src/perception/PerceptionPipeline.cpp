@@ -77,6 +77,55 @@ void PerceptionPipeline::destroy() {
     soil_.destroy();
 }
 
+void PerceptionPipeline::prepareFrameCpu(const WorldEngine& world, float dt,
+                                           PerceptionFrameOutput& out) {
+  out.reserveCoreScratch(
+    static_cast<size_t>(cfg_.soilPatchCols) * cfg_.soilPatchRows * 8u,
+    static_cast<size_t>(cfg_.btMaxTracks),
+    static_cast<size_t>(WorldModel::kMaxGhosts));
+  if (v15_) {
+    out.reserveV15Scratch(
+      static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians),
+      static_cast<size_t>(v15::GaussianWorldModel::kRealityW) *
+        static_cast<size_t>(v15::GaussianWorldModel::kRealityH) * 4u);
+    v15_->beginFrameCpu(world, dt);
+  } else {
+    out.v15 = {};
+    if (gf3d_) {
+      out.v15Gaussians.reserve(
+        static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians));
+    }
+  }
+}
+
+void PerceptionPipeline::recordBatch1Gpu(VkCommandBuffer cmd,
+                                           const CameraRigRenderer& rig,
+                                           float dt, GpuProfiler* profiler) {
+  if (v15_) {
+    v15_->recordFrontEnd(cmd, profiler, dt);
+  }
+  if (profiler) {
+    profiler->beginStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
+  soil_.recordDispatch(cmd, cfg_, rig.camWidth(), rig.camHeight());
+  if (profiler) {
+    profiler->endStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    profiler->beginStage(cmd, "3_backbone_fpn", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
+
+  detr_.recordBackbone(cmd, rig.camWidth(), rig.camHeight());
+  if (profiler) {
+    profiler->endStage(cmd, "3_backbone_fpn", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    profiler->beginStage(cmd, "4_rtdetr", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
+
+  detr_.recordRTDETR(cmd);
+  detr_.copyCurrToPrevTensor(cmd);
+  if (profiler) {
+    profiler->endStage(cmd, "4_rtdetr", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
+}
+
 void PerceptionPipeline::runFrame(const VulkanContext& ctx,
                                   const CameraRigRenderer& rig,
                                   const WorldEngine& world,
@@ -86,44 +135,10 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
                                   GpuProfiler* profiler) {
     const EgoState& ego = world.ego();
     detr_.updateHorizonFromRig(rig);
-
-    // GPU Batch 1: v15 front-end (when enabled) -> SoilDetector -> Backbone + FPN -> RT-DETR
-    if (v15_) {
-      out.reserveV15Scratch(
-        static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians),
-        static_cast<size_t>(v15::GaussianWorldModel::kRealityW) *
-          static_cast<size_t>(v15::GaussianWorldModel::kRealityH) * 4u);
-      v15_->beginFrameCpu(world, dt);
-    } else {
-      out.v15 = {};
-      if (gf3d_) {
-        out.v15Gaussians.reserve(
-          static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians));
-      }
-    }
+    prepareFrameCpu(world, dt, out);
     {
         VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
-        if (v15_) {
-            v15_->recordFrontEnd(cmd, profiler, dt);
-        }
-        if (profiler) profiler->beginStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        soil_.recordDispatch(cmd, cfg_, rig.camWidth(), rig.camHeight());
-        if (profiler) {
-            profiler->endStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            profiler->beginStage(cmd, "3_backbone_fpn", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-
-        detr_.recordBackbone(cmd, rig.camWidth(), rig.camHeight());
-        if (profiler) {
-            profiler->endStage(cmd, "3_backbone_fpn", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            profiler->beginStage(cmd, "4_rtdetr", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-
-        detr_.recordRTDETR(cmd);
-        detr_.copyCurrToPrevTensor(cmd);
-        if (profiler) {
-            profiler->endStage(cmd, "4_rtdetr", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
+        recordBatch1Gpu(cmd, rig, dt, profiler);
         ctx.endSingleTimeCommands(cmd);
     }
     if (v15_) {

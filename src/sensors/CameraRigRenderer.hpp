@@ -57,6 +57,9 @@ public:
 
     // Renders all 8 cameras into raw attachments and executes cam_isp_soil.comp
     // writing both displayable RGBA8 images and normalized GPU RGB tensor SSBO.
+    void recordRenderAllCameras(VkCommandBuffer cmd, const WorldEngine& world,
+                                const SimConfig& cfg, float timeSec,
+                                GpuProfiler* profiler = nullptr);
     void renderAllCameras(const WorldEngine& world, const SimConfig& cfg,
                           float timeSec, GpuProfiler* profiler = nullptr);
 
