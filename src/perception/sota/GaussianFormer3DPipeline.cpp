@@ -55,7 +55,6 @@ void GaussianFormer3DPipeline::init(const SimConfig& cfg, const GaussianFormer3D
     currGaussians_.reserve(maxG);
     prevGaussians_.reserve(maxG);
     v15ExportScratch_.reserve(maxG);
-    outVoxelsScratch_.reserve(maxVox);
     staticCellScratch_.reserve(static_cast<size_t>(std::max(cfg.bevNx * cfg.bevNy, 2400)));
     reset();
 }
@@ -64,7 +63,6 @@ void GaussianFormer3DPipeline::reset() {
     currGaussians_.clear();
     prevGaussians_.clear();
     v15ExportScratch_.clear();
-    outVoxelsScratch_.clear();
     staticCellScratch_.clear();
 }
 

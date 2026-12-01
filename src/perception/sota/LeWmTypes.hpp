@@ -56,6 +56,7 @@ struct SigRegMetrics {
   float varDeviation = 0.0f;
   float offDiagCovNorm = 0.0f;
   float sigregLoss = 0.0f;
+  float effRank = 0.0f;
   bool collapsed = false;
 };
 

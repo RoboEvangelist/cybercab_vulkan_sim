@@ -39,6 +39,7 @@ public:
 
 private:
   LeWmWeights weights_{};
+  bool weightsFinite_ = false;
   bool weightsLoadedFromFile_ = false;
   uint32_t initFaultMask_ = kWmFaultNone;
 
@@ -56,6 +57,7 @@ private:
   static float latentNormSq(const LatentVec16& v);
   static float stateRiskEnergy(const LatentVec16& z, const LeWmAction& act);
   float computeRawRingVariance() const;
+  float computeRawRingEffectiveRank() const;
 };
 
 }  // namespace cybercab::sota

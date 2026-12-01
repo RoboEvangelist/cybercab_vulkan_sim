@@ -33,7 +33,6 @@ public:
 
     const std::vector<Gaussian3DPrimitive>& primitives() const { return currGaussians_; }
     const std::vector<V15Gaussian3D>& v15Gaussians() const { return v15ExportScratch_; }
-    const std::vector<ActiveVoxel>& voxelScratch() const { return outVoxelsScratch_; }
 
 private:
     static GaussianFormer3DSummary buildSummary(uint32_t initCount,
@@ -52,7 +51,6 @@ private:
     std::vector<Gaussian3DPrimitive> prevGaussians_;
     std::vector<V15Gaussian3D> v15ExportScratch_;
     std::vector<v15::StaticCellGpu> staticCellScratch_;
-    std::vector<ActiveVoxel> outVoxelsScratch_;
 };
 
 } // namespace cybercab::sota

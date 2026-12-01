@@ -35,6 +35,7 @@ void LeWmLatentModel::init(const SimConfig& cfg) {
   } else {
     weights_ = LeWmWeights::defaultAnalytical();
   }
+  weightsFinite_ = weights_.isFiniteValid();
 }
 
 void LeWmLatentModel::reset() {
@@ -84,14 +85,16 @@ SigRegMetrics LeWmLatentModel::updateSigReg(const LatentVec16& z, float targetVa
   for (uint32_t k = 0u; k < ringCount_; ++k) {
     for (size_t i = 0; i < kLeWmLatentDim; ++i) mean[i] += latentRing_[k][i] * invN;
   }
-  float maxVar = 0.0f, offDiag = 0.0f;
+  float maxVar = 0.0f, sumVar = 0.0f, sumVarSq = 0.0f, offDiag = 0.0f;
   for (size_t i = 0; i < kLeWmLatentDim; ++i) {
     float v = 0.0f;
     for (uint32_t k = 0u; k < ringCount_; ++k) v += sq(latentRing_[k][i] - mean[i]);
     v *= invN;
     maxVar = std::max(maxVar, v);
+    sumVar += v;
+    sumVarSq += v * v;
     m.varDeviation += sq(v - targetVar);
-    for (size_t j = i + 1u; j < 6u; ++j) {
+    for (size_t j = i + 1u; j < kLeWmLatentDim; ++j) {
       float cov = 0.0f;
       for (uint32_t k = 0u; k < ringCount_; ++k) {
         cov += (latentRing_[k][i] - mean[i]) * (latentRing_[k][j] - mean[j]);
@@ -101,6 +104,9 @@ SigRegMetrics LeWmLatentModel::updateSigReg(const LatentVec16& z, float targetVa
   }
   m.offDiagCovNorm = std::sqrt(offDiag);
   m.sigregLoss = m.varDeviation * 0.0625f + m.offDiagCovNorm;
+  const float frobCovSq = sumVarSq + 2.0f * offDiag;
+  m.effRank = (sumVar > kVarEps && frobCovSq > 1e-12f)
+    ? ((sumVar * sumVar) / frobCovSq) : 0.0f;
   m.collapsed = (ringCount_ >= 8u && maxVar < kVarEps);
   return m;
 }
@@ -108,10 +114,11 @@ SigRegMetrics LeWmLatentModel::updateSigReg(const LatentVec16& z, float targetVa
 bool LeWmLatentModel::predictNext(const LatentVec16& z, const LeWmAction& act,
                                   float dtSec, LatentVec16& zNextOut) const {
   if (!std::isfinite(act.accelMs2) || !std::isfinite(act.latVelMs) ||
-      !std::isfinite(dtSec) || dtSec <= 0.0f || !weights_.isFiniteValid()) {
+      !std::isfinite(dtSec) || dtSec <= 0.0f || !weightsFinite_) {
     return false;
   }
   const float hScale = clampf(dtSec / kRefDtSec, 0.05f, 3.0f);
+  float rawNormSq = 0.0f;
   for (size_t i = 0; i < kLeWmLatentDim; ++i) {
     if (!std::isfinite(z[i])) return false;
     float delta = 0.0f;
@@ -121,11 +128,12 @@ bool LeWmLatentModel::predictNext(const LatentVec16& z, const LeWmAction& act,
     }
     delta += weights_.dynB[i][0] * act.accelMs2 + weights_.dynB[i][1] * act.latVelMs +
              weights_.dynBias[i];
-    const float nextVal = clampf(z[i] + hScale * delta, -kStateClip, kStateClip);
-    if (!std::isfinite(nextVal)) return false;
-    zNextOut[i] = nextVal;
+    const float rawNext = z[i] + hScale * delta;
+    if (!std::isfinite(rawNext) || std::abs(rawNext) > kLeWmMaxLatentNorm) return false;
+    rawNormSq += rawNext * rawNext;
+    zNextOut[i] = clampf(rawNext, -kStateClip, kStateClip);
   }
-  return std::sqrt(latentNormSq(zNextOut)) <= kLeWmMaxLatentNorm;
+  return rawNormSq <= (kLeWmMaxLatentNorm * kLeWmMaxLatentNorm);
 }
 
 float LeWmLatentModel::stateRiskEnergy(const LatentVec16& z, const LeWmAction& act) {
@@ -176,6 +184,32 @@ float LeWmLatentModel::computeRawRingVariance() const {
   return maxV;
 }
 
+float LeWmLatentModel::computeRawRingEffectiveRank() const {
+  if (ringCount_ < 8u) return 0.0f;
+  LatentVec16 mean{};
+  const float invN = 1.0f / static_cast<float>(ringCount_);
+  for (uint32_t k = 0u; k < ringCount_; ++k) {
+    for (size_t i = 0; i < kLeWmLatentDim; ++i) mean[i] += rawRing_[k][i] * invN;
+  }
+  float sumVar = 0.0f, sumVarSq = 0.0f, offDiag = 0.0f;
+  for (size_t i = 0; i < kLeWmLatentDim; ++i) {
+    float v = 0.0f;
+    for (uint32_t k = 0u; k < ringCount_; ++k) v += sq(rawRing_[k][i] - mean[i]);
+    v *= invN;
+    sumVar += v;
+    sumVarSq += v * v;
+    for (size_t j = i + 1u; j < kLeWmLatentDim; ++j) {
+      float cov = 0.0f;
+      for (uint32_t k = 0u; k < ringCount_; ++k) {
+        cov += (rawRing_[k][i] - mean[i]) * (rawRing_[k][j] - mean[j]);
+      }
+      offDiag += sq(cov * invN);
+    }
+  }
+  const float frobSq = sumVarSq + 2.0f * offDiag;
+  return (sumVar > kVarEps && frobSq > 1e-12f) ? ((sumVar * sumVar) / frobSq) : 0.0f;
+}
+
 void LeWmLatentModel::stepFrame(const SimConfig& cfg, const WorldEngine& world,
                                 const PerceptionFrameOutput& perc, float dtSec,
                                 WorldModelSotaSummary& outSummary) {
@@ -196,7 +230,11 @@ void LeWmLatentModel::stepFrame(const SimConfig& cfg, const WorldEngine& world,
   const SigRegMetrics sig = updateSigReg(z, cfg.wmSota.sigregTargetVar);
   const float zNorm = std::sqrt(latentNormSq(z));
   const float rawVar = computeRawRingVariance();
-  if (!std::isfinite(zNorm) || (sig.collapsed && (rawVar > 1e-4f || zNorm < 1e-6f))) {
+  const bool rankCollapsed =
+    (ringCount_ >= 12u && sig.effRank < 1.05f && computeRawRingEffectiveRank() > 1.75f);
+  if (!std::isfinite(zNorm) ||
+      (sig.collapsed && (rawVar > 1e-4f || zNorm < 1e-6f)) ||
+      rankCollapsed) {
     fault |= kWmFaultLatentCollapse;
   }
 
@@ -238,7 +276,7 @@ void LeWmLatentModel::stepFrame(const SimConfig& cfg, const WorldEngine& world,
   }
   lastLatent_ = z;
   const LeWmAction curAct{clampf(world.ego().accel, -8.5f, 4.0f),
-                          clampf((recLat - raw[1] * 1.95f) * 0.5f, -1.5f, 1.5f)};
+                          clampf(world.ego().speed * raw[2], -3.5f, 3.5f)};
   hasPrevPred_ = predictNext(z, curAct, std::max(0.02f, dtSec), prevPredZ_);
 
   outSummary.bestRolloutEnergy = std::isfinite(bestE) && bestE < 1e5f ? bestE : 0.0f;

@@ -34,6 +34,7 @@ bool checkRedOrStopHold(const WorldEngine& world, const EgoState& ego) {
 void HJepaHierarchy::reset() {
   prevRecLatM_ = kRightLaneM;
   prevRecSpeedScale_ = 1.0f;
+  prevSubgoalCode_ = -1;
 }
 
 MacroVec8 HJepaHierarchy::projectMacro(const LatentVec16& z, const LeWmWeights& w) {
@@ -51,7 +52,8 @@ MacroSubgoalResult HJepaHierarchy::planMacroSubgoal(const SimConfig& cfg,
                                                     const LatentVec16& z,
                                                     const LeWmLatentModel& model,
                                                     bool redOrStop,
-                                                    bool sirenYield) {
+                                                    bool sirenYield,
+                                                    int prevSubgoalCode) {
   MacroSubgoalResult best{};
   best.valid = false;
   if (!std::isfinite(ego.speed) || !std::isfinite(ego.currentLateralOffset)) return best;
@@ -96,11 +98,19 @@ MacroSubgoalResult HJepaHierarchy::planMacroSubgoal(const SimConfig& cfg,
     float rollE = 0.0f;
     if (!model.rolloutEnergy(z, act, cfg.wmSota.macroHorizonSteps,
                              cfg.wmSota.macroDtSec, rollE)) {
+      best = {};
+      best.valid = false;
       return best;
     }
     float cost = d.prior + cfg.wmSota.energyCostWeight * 24.0f * rollE;
-    if (d.code == MacroSubgoal::KeepLane && curLane == 0 && z[4] > 0.55f) {
-      cost += 42.0f * (z[4] - 0.40f);  // tactical travel-time delay behind close blocked lead
+    if (prevSubgoalCode >= 0 && static_cast<int>(d.code) == prevSubgoalCode) {
+      cost -= 2.5f;
+    }
+    if (d.code == MacroSubgoal::KeepLane) {
+      if (curLane == 0 && z[4] > 0.55f) {
+        cost += 42.0f * (z[4] - 0.40f);  // tactical travel-time delay behind close blocked lead
+      }
+      if (redOrStop) cost += 22.0f;
     } else if (d.code == MacroSubgoal::OvertakeLeft) {
       if (z[9] > 0.15f || z[10] > 0.25f || adjThreat > 0.45f) {
         cost += cfg.wmSota.oncomingSafetyWeight * (0.4f + z[9] + z[10]);
@@ -108,7 +118,10 @@ MacroSubgoalResult HJepaHierarchy::planMacroSubgoal(const SimConfig& cfg,
       if (sameBlock < 0.35f) cost += 22.0f;  // no reason to leave clear right lane
       if (redOrStop || sirenYield) cost += 250.0f;
     } else if (d.code == MacroSubgoal::ReturnRight) {
-      if (z[4] > 0.40f || adjThreat > 0.45f) cost += 60.0f;
+      if (z[4] > 0.40f || z[6] > 0.40f || z[10] > 0.25f || adjThreat > 0.45f) {
+        cost += 85.0f;
+      }
+      if (redOrStop) cost += 65.0f;
     } else if (d.code == MacroSubgoal::YieldSlow) {
       if (sirenYield || z[14] > 0.65f || vruSig > 0.45f ||
           (sameBlock > 0.50f && (z[9] > 0.20f || adjThreat > 0.40f))) {
@@ -143,10 +156,12 @@ CemPlanResult HJepaHierarchy::optimizeActionCem(const SimConfig& cfg,
   }
 
   const float maxCruise = std::max(1.0f, cfg.targetCruiseSpeedMs);
+  const float minScale = (macro.code == MacroSubgoal::StopHold) ? 0.0f : 0.45f;
+  const float targetScale = clampf(macro.targetSpeedMs / maxCruise, minScale, 1.0f);
   const float curLat = clampf(z[1] * 1.95f, -2.5f, 2.5f);
   float muLat = clampf(0.5f * (curLat + macro.targetLatM), -2.25f, 2.25f);
-  float muSpd = clampf(macro.targetSpeedMs / maxCruise, 0.55f, 1.0f);
-  float sigLat = 1.10f, sigSpd = 0.22f;
+  float muSpd = clampf(targetScale, minScale, 1.0f);
+  float sigLat = 1.10f, sigSpd = (macro.code == MacroSubgoal::StopHold) ? 0.35f : 0.22f;
 
   struct EvalPt {
     float cost = 1e9f;
@@ -158,15 +173,20 @@ CemPlanResult HJepaHierarchy::optimizeActionCem(const SimConfig& cfg,
   const uint32_t nCand = std::min(kMaxCands, std::max(3u, cfg.wmSota.cemCandidates));
   const uint32_t nElites = std::min(nCand, std::max(1u, cfg.wmSota.cemElites));
   const uint32_t nIters = std::max(1u, cfg.wmSota.cemIterations);
+  const uint32_t nSpd = (nCand >= 9u) ? 3u : ((nCand >= 4u) ? 2u : 1u);
+  const uint32_t nLat = (nCand + nSpd - 1u) / nSpd;
 
   EvalPt globalBest{std::numeric_limits<float>::infinity(), macro.targetLatM, muSpd};
   for (uint32_t it = 0u; it < nIters; ++it) {
-    const uint32_t side = (nCand >= 9u) ? 3u : nCand;
     for (uint32_t c = 0u; c < nCand; ++c) {
-      const float uL = (static_cast<float>(c % side) / std::max(1.0f, static_cast<float>(side - 1u))) * 2.0f - 1.0f;
-      const float uS = (static_cast<float>(c / side) / std::max(1.0f, static_cast<float>((nCand - 1u) / side))) * 2.0f - 1.0f;
+      const float uL = (nLat > 1u)
+        ? ((static_cast<float>(c % nLat) / static_cast<float>(nLat - 1u)) * 2.0f - 1.0f)
+        : 0.0f;
+      const float uS = (nSpd > 1u)
+        ? ((static_cast<float>(c / nLat) / static_cast<float>(nSpd - 1u)) * 2.0f - 1.0f)
+        : 0.0f;
       const float candLat = clampf(muLat + uL * sigLat, -2.25f, 2.25f);
-      const float candScale = clampf(muSpd + uS * sigSpd, 0.55f, 1.0f);
+      const float candScale = clampf(muSpd + uS * sigSpd, minScale, 1.0f);
       const float tgtVel = candScale * maxCruise;
       const LeWmAction act{
         clampf((tgtVel - ego.speed) * 0.8f, -5.0f, 3.0f),
@@ -177,9 +197,11 @@ CemPlanResult HJepaHierarchy::optimizeActionCem(const SimConfig& cfg,
         faultMaskOut |= kWmFaultRolloutDivergence;
         return out;
       }
+      const float spdPriorGain = (macro.code == MacroSubgoal::StopHold) ? 1.60f : 0.35f;
       const float cost =
         cfg.wmSota.energyCostWeight * 20.0f * rollE +
-        cfg.wmSota.subgoalPriorWeight * std::abs(candLat - macro.targetLatM) +
+        cfg.wmSota.subgoalPriorWeight *
+          (std::abs(candLat - macro.targetLatM) + spdPriorGain * std::abs(candScale - targetScale)) +
         cfg.wmSota.comfortJerkWeight *
           (std::abs(candLat - prevRecLatM) * 0.5f + std::abs(candScale - prevRecSpeedScale) * 2.0f) +
         (candLat > 0.3f && z[9] > 0.15f ? cfg.wmSota.oncomingSafetyWeight : 0.0f);
@@ -212,6 +234,7 @@ void HJepaHierarchy::runHierarchy(const SimConfig& cfg, const WorldEngine& world
                                   const LeWmLatentModel& model,
                                   const LatentVec16& z,
                                   WorldModelSotaSummary& ioSummary) {
+  if (ioSummary.fmeaFallbackTriggered) return;
   const auto t0 = std::chrono::steady_clock::now();
   const EgoState& ego = world.ego();
   const bool redOrStop = checkRedOrStopHold(world, ego);
@@ -220,7 +243,7 @@ void HJepaHierarchy::runHierarchy(const SimConfig& cfg, const WorldEngine& world
 
   uint32_t fault = ioSummary.fmeaFaultMask;
   const MacroSubgoalResult macro =
-    planMacroSubgoal(cfg, ego, z, model, redOrStop, sirenYield);
+    planMacroSubgoal(cfg, ego, z, model, redOrStop, sirenYield, prevSubgoalCode_);
   if (!macro.valid) {
     fault |= kWmFaultRolloutDivergence;
   } else {
@@ -247,6 +270,7 @@ void HJepaHierarchy::runHierarchy(const SimConfig& cfg, const WorldEngine& world
   } else {
     prevRecLatM_ = ioSummary.recommendedLatM;
     prevRecSpeedScale_ = ioSummary.recommendedSpeedScale;
+    prevSubgoalCode_ = ioSummary.macroSubgoalCode;
   }
   const auto t1 = std::chrono::steady_clock::now();
   ioSummary.stageCpuMs +=

@@ -182,83 +182,90 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
     const float mergeRadSq = gfCfg.mergeRadiusM * gfCfg.mergeRadiusM;
     const Quat3D egoYawRot = Quat3D::fromYaw(ego.yaw);
 
+  for (int cPass = 0; cPass < 2 && outGaussians.size() < cap; ++cPass) {
     for (size_t i = 0; i < voxels.size() && outGaussians.size() < cap; ++i) {
-        if (visitedScratch_[i] != 0u) continue;
-        const auto& seed = voxels[i];
-        if (seed.sem == SemanticClass::Empty || seed.sem == SemanticClass::OccShadow) continue;
-        if (seed.confidence < gfCfg.minInitConf) continue;
+      if (visitedScratch_[i] != 0u) continue;
+      const auto& seed = voxels[i];
+      if (seed.sem == SemanticClass::Empty || seed.sem == SemanticClass::OccShadow) continue;
+      if (seed.confidence < gfCfg.minInitConf) continue;
+      const bool highPrioritySeed =
+        (seed.sem == SemanticClass::Pedestrian) ||
+        (seed.egoX > -2.0f && std::abs(seed.egoY) < 4.5f);
+      if ((cPass == 0) != highPrioritySeed) continue;
 
-        visitedScratch_[i] = 1u;
-        int clusterCount = 1;
-        float wSum = std::max(0.05f, seed.confidence);
-        Vec3 posSum = Vec3{seed.wx, seed.wy, seed.wz} * wSum;
-        Vec3 velSum = Vec3{seed.vx, 0.0f, seed.vz} * wSum;
-        Vec3 minP{seed.wx, seed.wy, seed.wz};
-        Vec3 maxP = minP;
-        std::array<float, kNumGaussianSemClasses> classWeight{};
-        const uint32_t seedCls = std::min(static_cast<uint32_t>(seed.sem), kNumGaussianSemClasses - 1u);
-        classWeight[seedCls] += wSum;
+      visitedScratch_[i] = 1u;
+      int clusterCount = 1;
+      float wSum = std::max(0.05f, seed.confidence);
+      Vec3 posSum = Vec3{seed.wx, seed.wy, seed.wz} * wSum;
+      Vec3 velSum = Vec3{seed.vx, 0.0f, seed.vz} * wSum;
+      Vec3 minLoc{};
+      Vec3 maxLoc{};
+      std::array<float, kNumGaussianSemClasses> classWeight{};
+      const uint32_t seedCls = std::min(static_cast<uint32_t>(seed.sem), kNumGaussianSemClasses - 1u);
+      classWeight[seedCls] += wSum;
 
-        voxelHash_.forEachNeighbor(seed.wx, seed.wz, gfCfg.mergeRadiusM, [&](int jIdx) {
-            const size_t j = static_cast<size_t>(jIdx);
-            if (j <= i || visitedScratch_[j] != 0u) return true;
-            const auto& v = voxels[j];
-            if (!areVoxelClassesMergeable(seed.sem, v.sem)) return true;
-            const float dx = v.wx - seed.wx;
-            const float dy = v.wy - seed.wy;
-            const float dz = v.wz - seed.wz;
-            if (dx * dx + dy * dy + dz * dz > mergeRadSq) return true;
+      voxelHash_.forEachNeighbor(seed.wx, seed.wz, gfCfg.mergeRadiusM, [&](int jIdx) {
+        const size_t j = static_cast<size_t>(jIdx);
+        if (j == i || visitedScratch_[j] != 0u) return true;
+        const auto& v = voxels[j];
+        if (!areVoxelClassesMergeable(seed.sem, v.sem)) return true;
+        const Vec3 delta{v.wx - seed.wx, v.wy - seed.wy, v.wz - seed.wz};
+        if (delta.normSq() > mergeRadSq) return true;
 
-            visitedScratch_[j] = 1u;
-            ++clusterCount;
-            const float w = std::max(0.05f, v.confidence);
-            wSum += w;
-            posSum += Vec3{v.wx, v.wy, v.wz} * w;
-            velSum += Vec3{v.vx, 0.0f, v.vz} * w;
-            minP.x = std::min(minP.x, v.wx);
-            minP.y = std::min(minP.y, v.wy);
-            minP.z = std::min(minP.z, v.wz);
-            maxP.x = std::max(maxP.x, v.wx);
-            maxP.y = std::max(maxP.y, v.wy);
-            maxP.z = std::max(maxP.z, v.wz);
-            const uint32_t cls = std::min(static_cast<uint32_t>(v.sem), kNumGaussianSemClasses - 1u);
-            classWeight[cls] += w;
-            return true;
-        });
+        visitedScratch_[j] = 1u;
+        ++clusterCount;
+        const float w = std::max(0.05f, v.confidence);
+        wSum += w;
+        posSum += Vec3{v.wx, v.wy, v.wz} * w;
+        velSum += Vec3{v.vx, 0.0f, v.vz} * w;
+        const Vec3 loc = egoYawRot.invRotateVector(delta);
+        minLoc.x = std::min(minLoc.x, loc.x);
+        minLoc.y = std::min(minLoc.y, loc.y);
+        minLoc.z = std::min(minLoc.z, loc.z);
+        maxLoc.x = std::max(maxLoc.x, loc.x);
+        maxLoc.y = std::max(maxLoc.y, loc.y);
+        maxLoc.z = std::max(maxLoc.z, loc.z);
+        const uint32_t cls = std::min(static_cast<uint32_t>(v.sem), kNumGaussianSemClasses - 1u);
+        classWeight[cls] += w;
+        return true;
+      });
 
-        const Vec3 mean = posSum * (1.0f / wSum);
-        uint32_t domCls = seedCls;
-        for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {
-            if (classWeight[c] > classWeight[domCls]) domCls = c;
-        }
-        const SemanticClass domSem = static_cast<SemanticClass>(domCls);
-        if (nearExistingGaussian(gaussianHash_, outGaussians, mean, 0.75f * gfCfg.mergeRadiusM, domSem)) continue;
+      const Vec3 mean = posSum * (1.0f / wSum);
+      uint32_t domCls = seedCls;
+      for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {
+        if (classWeight[c] > classWeight[domCls]) domCls = c;
+      }
+      const SemanticClass domSem = static_cast<SemanticClass>(domCls);
+      if (nearExistingGaussian(gaussianHash_, outGaussians, mean, 0.75f * gfCfg.mergeRadiusM, domSem)) {
+        continue;
+      }
 
-        const float spanX = std::min(kMaxClusterExtentM, maxP.x - minP.x);
-        const float spanY = std::min(kMaxClusterExtentM, maxP.y - minP.y);
-        const float spanZ = std::min(kMaxClusterExtentM, maxP.z - minP.z);
-        Gaussian3DPrimitive g{};
-        g.mean = mean;
-        g.scale = {
-            clampf(0.5f * spanX + kVoxelClusterExpandFrac * cfg.occStepX, kDefaultMinScaleM, kMaxVoxelClusterScaleXZ),
-            clampf(0.5f * spanY + kVoxelStepExpandFrac * cfg.occStepZ, kDefaultMinScaleM, kDefaultMaxScaleM),
-            clampf(0.5f * spanZ + kVoxelClusterExpandFrac * cfg.occStepY, kDefaultMinScaleM, kMaxVoxelClusterScaleXZ)
-        };
-        g.rot = egoYawRot;
-        const float avgVoxelConf = clampf(wSum / static_cast<float>(clusterCount), 0.0f, 1.0f);
-        g.confidence = avgVoxelConf;
-        g.opacity = clampf(avgVoxelConf, kMinGaussianOpacity, kMaxGaussianOpacity);
-        g.velWorld = velSum * (1.0f / wSum);
-        g.isDynamic = (domSem == SemanticClass::Vehicle || domSem == SemanticClass::Pedestrian);
-        for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {
-            const float share = classWeight[c] / std::max(0.05f, wSum);
-            g.semLogits[c] = (share > 0.01f)
-                ? clampf(kDominantLogitScale * share, kSemLogitMin, kSemLogitMax)
-                : kBackgroundLogit;
-        }
-        if (hasPrev) applyTemporalPrior(gfCfg, prevHash_, *prevGaussians, g);
-        pushGaussian(g);
+      const float spanX = std::min(kMaxClusterExtentM, maxLoc.x - minLoc.x);
+      const float spanY = std::min(kMaxClusterExtentM, maxLoc.y - minLoc.y);
+      const float spanZ = std::min(kMaxClusterExtentM, maxLoc.z - minLoc.z);
+      Gaussian3DPrimitive g{};
+      g.mean = mean;
+      g.scale = {
+        clampf(0.5f * spanX + kVoxelClusterExpandFrac * cfg.occStepY, kDefaultMinScaleM, kMaxVoxelClusterScaleXZ),
+        clampf(0.5f * spanY + kVoxelStepExpandFrac * cfg.occStepZ, kDefaultMinScaleM, kDefaultMaxScaleM),
+        clampf(0.5f * spanZ + kVoxelClusterExpandFrac * cfg.occStepX, kDefaultMinScaleM, kMaxVoxelClusterScaleXZ)
+      };
+      g.rot = egoYawRot;
+      const float avgVoxelConf = clampf(wSum / static_cast<float>(clusterCount), 0.0f, 1.0f);
+      g.confidence = avgVoxelConf;
+      g.opacity = clampf(avgVoxelConf, kMinGaussianOpacity, kMaxGaussianOpacity);
+      g.velWorld = velSum * (1.0f / wSum);
+      g.isDynamic = (domSem == SemanticClass::Vehicle || domSem == SemanticClass::Pedestrian);
+      for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {
+        const float share = classWeight[c] / std::max(0.05f, wSum);
+        g.semLogits[c] = (share > 0.01f)
+          ? clampf(kDominantLogitScale * share, kSemLogitMin, kSemLogitMax)
+          : kBackgroundLogit;
+      }
+      if (hasPrev) applyTemporalPrior(gfCfg, prevHash_, *prevGaussians, g);
+      pushGaussian(g);
     }
+  }
 
     // 3. Backfill persistent static spatial memory structures not already covered above.
     const float staticOccThresh = std::min(0.35f, gfCfg.minVoxelOccProb);

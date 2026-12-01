@@ -70,27 +70,34 @@ void attendTo3DGeometry(const Gaussian3DPrimitive& g,
 
     const float trRadSq = kTrackSearchRadM * kTrackSearchRadM;
     float bestTrackDistSq = trRadSq;
-    for (const auto& tr : tracks3D) {
-        if (tr.state == TrackState::Removed) continue;
-        if (g.isDynamic && tr.semantic != gSem) continue;
-        const Vec3 tp{tr.worldPos.x, std::max(0.55f, tr.halfExtents.y), tr.worldPos.z};
-        const float dSq = (tp - g.mean).normSq();
-        if (dSq > trRadSq) continue;
-
-        const float w = (1.5f / (0.25f + dSq)) * clampf(tr.score, 0.2f, 1.0f);
-        wSum += w;
-        sumPos += tp * w;
-        const uint32_t cls = std::min(static_cast<uint32_t>(tr.semantic), kNumGaussianSemClasses - 1u);
-        outSemBoost[cls] += w * 1.4f;
-        if (dSq < bestTrackDistSq) {
-            bestTrackDistSq = dSq;
-            outTrackYaw = tr.yaw;
-            outHasTrackYaw = true;
-            maxLocal.x = std::max(maxLocal.x, tr.halfExtents.x);
-            maxLocal.y = std::max(maxLocal.y, tr.halfExtents.y);
-            maxLocal.z = std::max(maxLocal.z, tr.halfExtents.z);
-        }
+  for (const auto& tr : tracks3D) {
+    if (tr.state == TrackState::Removed) continue;
+    const bool trStationary = (std::hypot(tr.worldVel.x, tr.worldVel.z) < 0.50f);
+    if (g.isDynamic ? (tr.semantic != gSem) : (g.fromStaticMem || !trStationary)) {
+      continue;
     }
+    const Vec3 tp{tr.worldPos.x, std::max(0.55f, tr.halfExtents.y), tr.worldPos.z};
+    const float dSq = (tp - g.mean).normSq();
+    if (dSq > (g.isDynamic ? trRadSq : 1.44f)) continue;
+
+    const float w = (1.5f / (0.25f + dSq)) * clampf(tr.score, 0.2f, 1.0f);
+    wSum += w;
+    sumPos += tp * w;
+    if (g.isDynamic) {
+      const uint32_t cls = std::min(static_cast<uint32_t>(tr.semantic), kNumGaussianSemClasses - 1u);
+      outSemBoost[cls] += w * 1.4f;
+    }
+    if (dSq < bestTrackDistSq) {
+      bestTrackDistSq = dSq;
+      if (g.isDynamic) {
+        outTrackYaw = tr.yaw;
+        outHasTrackYaw = true;
+      }
+      maxLocal.x = std::max(maxLocal.x, tr.halfExtents.x);
+      maxLocal.y = std::max(maxLocal.y, tr.halfExtents.y);
+      maxLocal.z = std::max(maxLocal.z, tr.halfExtents.z);
+    }
+  }
 
     if (wSum > kMinWeightEps) {
         outGeomMean = sumPos * (1.0f / wSum);
@@ -130,14 +137,15 @@ void DeformableAttention3D::refine(const SimConfig& cfg,
             const CameraMatrices& mats = rig->cameraMatrices(static_cast<int>(c));
             const float tokW = (c < frameIn.soilCameras.size())
                 ? frameIn.soilCameras[c].tokenWeight : 1.0f;
-            viewsScratch_.push_back(DeformableCamView{
-                static_cast<int>(c),
-                mats.camFromWorld,
-                mats.intr,
-                static_cast<float>(rig->camWidth()),
-                static_cast<float>(rig->camHeight()),
-                tokW
-            });
+      viewsScratch_.push_back(DeformableCamView{
+        static_cast<int>(c),
+        mats.camFromWorld,
+        mats.intr,
+        static_cast<float>(rig->camWidth()),
+        static_cast<float>(rig->camHeight()),
+        tokW,
+        cfg.cameras[c].distortion
+      });
         }
     }
     refineWithViews(gfCfg, viewsScratch_, frameIn.detections2D,

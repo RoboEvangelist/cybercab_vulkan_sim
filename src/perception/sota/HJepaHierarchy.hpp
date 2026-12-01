@@ -36,7 +36,8 @@ public:
                                              const LatentVec16& z,
                                              const LeWmLatentModel& model,
                                              bool redOrStop,
-                                             bool sirenYield);
+                                             bool sirenYield,
+                                             int prevSubgoalCode = -1);
 
   static CemPlanResult optimizeActionCem(const SimConfig& cfg,
                                          const EgoState& ego,
@@ -55,6 +56,7 @@ public:
 private:
   float prevRecLatM_ = -1.95f;
   float prevRecSpeedScale_ = 1.0f;
+  int prevSubgoalCode_ = -1;
 };
 
 }  // namespace cybercab::sota

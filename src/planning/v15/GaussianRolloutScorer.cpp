@@ -113,12 +113,18 @@ ComfortRolloutChoice selectComfortSubRollout(
           const Vec3 seg = pts[s] - pts[s - 1];
           const float segL = std::max(kFiniteDiffEps, std::hypot(seg.x, seg.z));
           const Vec3 wpTan{seg.x / segL, 0.0f, seg.z / segL};
+          const Vec3 wpLat{wpTan.z, 0.0f, -wpTan.x};
+          const float latProbe = 0.26f * ego.hx;
           const float tPred = std::min(kMaxPredHorizSec, distAlong / predSpd);
+          const Vec3 frPt = pts[s] + wpTan * fOff;
           const float pObb = queryGaussianFieldProb(
             gaussians, pts[s] + wpTan * ego.centerOffsetForward, tPred);
-          const float pFr = queryGaussianFieldProb(
-            gaussians, pts[s] + wpTan * fOff, tPred);
-          const float prob = std::max(pObb, pFr);
+          const float pFr = queryGaussianFieldProb(gaussians, frPt, tPred);
+          const float pFrL = queryGaussianFieldProb(
+            gaussians, frPt + wpLat * latProbe, tPred);
+          const float pFrR = queryGaussianFieldProb(
+            gaussians, frPt - wpLat * latProbe, tPred);
+          const float prob = std::max({pObb, pFr, pFrL, pFrR});
           if (prob > p.gaussianOccThresh) {
             gaussCost += (prob - p.gaussianOccThresh) * p.gaussianOccCostGain;
             minGap = std::min(minGap, distAlong);
@@ -154,7 +160,7 @@ void evaluateCorridorGaussians(
     const Vec3 seg = corrPts[i] - corrPts[i - 1];
     const float segLen = std::max(kFiniteDiffEps, std::hypot(seg.x, seg.z));
     const Vec3 latVec{seg.z / segLen, 0.0f, -seg.x / segLen};
-    const float latOff = 0.55f * ego.hx;
+    const float latOff = 0.26f * ego.hx;
     bool hitHere = false;
     for (int sub = 0; sub < 2 && !hitHere; ++sub) {
       const float frac = (sub == 0) ? 0.5f : 1.0f;

@@ -19,8 +19,9 @@ uint32_t fnv1aUpdate(uint32_t hash, const void* data, size_t bytes) {
 
 template <size_t N>
 bool allFiniteArr(const std::array<float, N>& a) {
+  constexpr float kMaxWeightAbs = 1e4f;
   for (float v : a) {
-    if (!std::isfinite(v)) return false;
+    if (!std::isfinite(v) || std::abs(v) > kMaxWeightAbs) return false;
   }
   return true;
 }

@@ -74,11 +74,12 @@ float GaussianToVoxelSplatter::queryVoxelOccupancyAndSemantic(
     const float occProb = clampf(static_cast<float>(1.0 - emptyProd), 0.0f, 1.0f);
     uint32_t bestCls = 0u;
     float bestScore = -1.0f;
-    for (uint32_t c = 1u; c < kNumGaussianSemClasses; ++c) {
-        if (semWeighted[c] > bestScore) {
-            bestScore = semWeighted[c];
-            bestCls = c;
-        }
+    constexpr uint32_t kNumPhysicalSemClasses = static_cast<uint32_t>(SemanticClass::OccShadow);
+    for (uint32_t c = 1u; c < kNumPhysicalSemClasses; ++c) {
+      if (semWeighted[c] > bestScore) {
+        bestScore = semWeighted[c];
+        bestCls = c;
+      }
     }
     outSem = (bestScore > kMinWeightEps) ? static_cast<SemanticClass>(bestCls) : SemanticClass::Empty;
     outVel = (wSum > kMinWeightEps) ? Vec3{velX / wSum, 0.0f, velZ / wSum} : Vec3{};
@@ -143,63 +144,80 @@ uint32_t GaussianToVoxelSplatter::splatToVoxels(const SimConfig& cfg,
     }
     const size_t priorCellCount = accumScratch_.size();
 
-    // Splat live-observed anisotropic 3D Gaussians over local voxel neighborhood.
-    const int maxSpanXY = std::min(5, std::max(kMaxSplatSpanXY, static_cast<int>(std::ceil(2.0f / stepX))));
-    const int maxSpanZ = std::min(4, std::max(kMaxSplatSpanZ, static_cast<int>(std::ceil(1.0f / stepZ))));
-    std::array<float, kNumGaussianSemClasses> probs{};
-    for (const auto& g : gaussians) {
-        if (g.opacity < kMinGaussianOpacity || g.fromStaticMem) continue;
-        const Vec3 centerIso = isoFromWorld.transformPoint(g.mean);
-        const float sx = clampf(g.scale.x * gfCfg.voxelScaleX, kDefaultMinScaleM, kDefaultMaxScaleM);
-        const float sy = clampf(g.scale.y * gfCfg.voxelScaleY, kDefaultMinScaleM, kDefaultMaxScaleM);
-        const float sz = clampf(g.scale.z * gfCfg.voxelScaleZ, kDefaultMinScaleM, kDefaultMaxScaleM);
-        const float rIso = gfCfg.splatRadiusSigmaMul * std::max({sx, sy, sz});
-        const int capXY = (!g.isDynamic || rIso <= 1.25f)
-            ? std::min(maxSpanXY, std::max(1, static_cast<int>(std::lround(1.0f / stepX))))
-            : maxSpanXY;
-        const int capZ = (!g.isDynamic && g.argmaxSemantic() != SemanticClass::SignalSign)
-            ? std::min(maxSpanZ, std::max(1, static_cast<int>(std::lround(0.5f / stepZ))))
-            : maxSpanZ;
-        const int spanX = std::min(capXY, static_cast<int>(std::ceil(rIso / stepX)));
-        const int spanY = std::min(capXY, static_cast<int>(std::ceil(rIso / stepY)));
-        const int spanZ = std::min(capZ, static_cast<int>(std::ceil(rIso / stepZ)));
+  // Splat live-observed anisotropic 3D Gaussians over local voxel neighborhood.
+  constexpr int kMaxHorizSpan = 14;
+  constexpr int kMaxVertSpan = 10;
+  const int maxSpanX = std::min(kMaxHorizSpan, std::max(kMaxSplatSpanXY, static_cast<int>(std::ceil(3.0f / stepX))));
+  const int maxSpanY = std::min(kMaxHorizSpan, std::max(kMaxSplatSpanXY, static_cast<int>(std::ceil(3.0f / stepY))));
+  const int maxSpanZ = std::min(kMaxVertSpan, std::max(kMaxSplatSpanZ, static_cast<int>(std::ceil(1.6f / stepZ))));
+  const float horizStepMax = std::max(stepX, stepY);
+  const float horizStepMin = std::min(stepX, stepY);
+  std::array<float, kNumGaussianSemClasses> probs{};
+  for (const auto& g : gaussians) {
+    if (g.opacity < kMinGaussianOpacity || g.fromStaticMem) continue;
+    const Vec3 centerIso = isoFromWorld.transformPoint(g.mean);
+    const SemanticClass gSem = g.argmaxSemantic();
+    const float trackFloorXZ = g.fromTrack
+      ? ((gSem == SemanticClass::Pedestrian) ? (0.56f * horizStepMax) : (0.45f * horizStepMin))
+      : 0.0f;
+    const float sx = clampf(std::max(trackFloorXZ, g.scale.x * gfCfg.voxelScaleX),
+                            kDefaultMinScaleM, kDefaultMaxScaleM);
+    const float sy = clampf(g.scale.y * gfCfg.voxelScaleY, kDefaultMinScaleM, kDefaultMaxScaleM);
+    const float sz = clampf(std::max(trackFloorXZ, g.scale.z * gfCfg.voxelScaleZ),
+                            kDefaultMinScaleM, kDefaultMaxScaleM);
+    const float rIso = gfCfg.splatRadiusSigmaMul * std::max({sx, sy, sz});
+    const bool compactSplat = (!g.isDynamic || rIso <= 1.25f);
+    const int capX = compactSplat
+      ? std::min(maxSpanX, std::max(1, static_cast<int>(std::lround(1.0f / stepX))))
+      : maxSpanX;
+    const int capY = compactSplat
+      ? std::min(maxSpanY, std::max(1, static_cast<int>(std::lround(1.0f / stepY))))
+      : maxSpanY;
+    const int capZ = (!g.isDynamic && gSem != SemanticClass::SignalSign)
+      ? std::min(maxSpanZ, std::max(1, static_cast<int>(std::lround(0.5f / stepZ))))
+      : maxSpanZ;
+    const int spanX = std::min(capX, static_cast<int>(std::ceil(rIso / stepX)));
+    const int spanY = std::min(capY, static_cast<int>(std::ceil(rIso / stepY)));
+    const int spanZ = std::min(capZ, static_cast<int>(std::ceil(rIso / stepZ)));
 
-        const int cx = static_cast<int>(std::floor((centerIso.x - cfg.occMinX) / stepX));
-        const int cy = static_cast<int>(std::floor((centerIso.y - cfg.occMinY) / stepY));
-        const int cz = static_cast<int>(std::floor((centerIso.z - cfg.occMinZ) / stepZ));
+    const int cx = static_cast<int>(std::floor((centerIso.x - cfg.occMinX) / stepX));
+    const int cy = static_cast<int>(std::floor((centerIso.y - cfg.occMinY) / stepY));
+    const int cz = static_cast<int>(std::floor((centerIso.z - cfg.occMinZ) / stepZ));
 
-        const int ixMin = std::max(0, cx - spanX), ixMax = std::min(nx - 1, cx + spanX);
-        const int iyMin = std::max(0, cy - spanY), iyMax = std::min(ny - 1, cy + spanY);
-        const int izMin = std::max(0, cz - spanZ), izMax = std::min(nz - 1, cz + spanZ);
-        if (ixMin > ixMax || iyMin > iyMax || izMin > izMax) continue;
+    const int ixMin = std::max(0, cx - spanX), ixMax = std::min(nx - 1, cx + spanX);
+    const int iyMin = std::max(0, cy - spanY), iyMax = std::min(ny - 1, cy + spanY);
+    const int izMin = std::max(0, cz - spanZ), izMax = std::min(nz - 1, cz + spanZ);
+    if (ixMin > ixMax || iyMin > iyMax || izMin > izMax) continue;
 
-        g.softmaxProbs(probs);
+    g.softmaxProbs(probs);
+    const float trPadXZ = 0.55f * horizStepMax;
+    const float trPadY = 0.55f * stepZ;
 
-        for (int iz = izMin; iz <= izMax; ++iz) {
-            const float zIso = cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * stepZ;
-            for (int iy = iyMin; iy <= iyMax; ++iy) {
-                const float yIso = cfg.occMinY + (static_cast<float>(iy) + 0.5f) * stepY;
-                for (int ix = ixMin; ix <= ixMax; ++ix) {
-                    const float xIso = cfg.occMinX + (static_cast<float>(ix) + 0.5f) * stepX;
-                    const Vec3 wp = worldFromIso.transformPoint({xIso, yIso, zIso});
-                    const Vec3 local = g.rot.invRotateVector(wp - g.mean);
-                    const float mSq = (local.x * local.x) / (sx * sx) +
-                                      (local.y * local.y) / (sy * sy) +
-                                      (local.z * local.z) / (sz * sz);
-                    if (mSq > gfCfg.splatSigmaCutoffSq) continue;
-                    const int key = packCellKey(ix, iy, iz, nx, ny);
-                    const int existingSlot = cellIndexMap_[static_cast<size_t>(key)];
-                    const bool hasPriorCell =
-                        (existingSlot >= 0 && static_cast<size_t>(existingSlot) < priorCellCount);
-                    if (g.fromTrack) {
-                        if (std::abs(local.x) > g.scale.x + 0.12f ||
-                            std::abs(local.y) > g.scale.y + 0.15f ||
-                            std::abs(local.z) > g.scale.z + 0.12f) {
-                            continue;
-                        }
-                    } else if (!hasPriorCell) {
-                        continue;
-                    }
+    for (int iz = izMin; iz <= izMax; ++iz) {
+      const float zIso = cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * stepZ;
+      for (int iy = iyMin; iy <= iyMax; ++iy) {
+        const float yIso = cfg.occMinY + (static_cast<float>(iy) + 0.5f) * stepY;
+        for (int ix = ixMin; ix <= ixMax; ++ix) {
+          const float xIso = cfg.occMinX + (static_cast<float>(ix) + 0.5f) * stepX;
+          const Vec3 wp = worldFromIso.transformPoint({xIso, yIso, zIso});
+          const Vec3 local = g.rot.invRotateVector(wp - g.mean);
+          const float mSq = (local.x * local.x) / (sx * sx) +
+                            (local.y * local.y) / (sy * sy) +
+                            (local.z * local.z) / (sz * sz);
+          if (mSq > gfCfg.splatSigmaCutoffSq) continue;
+          const int key = packCellKey(ix, iy, iz, nx, ny);
+          const int existingSlot = cellIndexMap_[static_cast<size_t>(key)];
+          const bool hasPriorCell =
+            (existingSlot >= 0 && static_cast<size_t>(existingSlot) < priorCellCount);
+          if (g.fromTrack) {
+            if (std::abs(local.x) > g.scale.x + trPadXZ ||
+                std::abs(local.y) > g.scale.y + trPadY ||
+                std::abs(local.z) > g.scale.z + trPadXZ) {
+              continue;
+            }
+          } else if (!hasPriorCell) {
+            continue;
+          }
 
                     const float w = clampf(g.opacity * kSplatVoxelWeight * std::exp(kGaussianExpHalf * mSq),
                                            0.0f, kMaxGaussianOpacity);
@@ -235,14 +253,15 @@ uint32_t GaussianToVoxelSplatter::splatToVoxels(const SimConfig& cfg,
             ? std::max(acc.priorConf, lerpf(acc.priorConf, acc.maxStaticOcc, 0.45f)) : acc.priorConf;
         const float occProb = std::max(dynOcc, staticOcc);
 
-        uint32_t bestCls = 0u;
-        float bestScore = -1.0f;
-        for (uint32_t c = 1u; c < kNumGaussianSemClasses; ++c) {
-            if (acc.semWeighted[c] > bestScore) {
-                bestScore = acc.semWeighted[c];
-                bestCls = c;
-            }
-        }
+    constexpr uint32_t kNumPhysicalSemClasses = static_cast<uint32_t>(SemanticClass::OccShadow);
+    uint32_t bestCls = 0u;
+    float bestScore = -1.0f;
+    for (uint32_t c = 1u; c < kNumPhysicalSemClasses; ++c) {
+      if (acc.semWeighted[c] > bestScore) {
+        bestScore = acc.semWeighted[c];
+        bestCls = c;
+      }
+    }
         if (bestScore <= kMinWeightEps) continue;
 
         const float cellThresh = (bestCls == static_cast<uint32_t>(SemanticClass::SignalSign))
