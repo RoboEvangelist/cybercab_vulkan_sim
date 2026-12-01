@@ -31,6 +31,15 @@ layout(push_constant) uniform StaticMemPC {
     float dt, lockThresh, decayRate;
 } pc;
 
+uint viewHousingGroup(uint v) {
+    if (v <= 2u || v >= 8u) return 0u;
+    if (v == 3u) return 1u;
+    if (v == 4u) return 2u;
+    if (v == 5u) return 3u;
+    if (v == 6u) return 4u;
+    return 5u;
+}
+
 void runWarp(uint ix, uint iy, uint idx) {
     if (idx == 0u) {
         uStats.refreshedCount = 0u; uStats.skippedCount = 0u;
@@ -70,6 +79,11 @@ void main() {
     const float xIso = pc.minX + (float(ix) + 0.5) * dxCell;
     const float yIso = pc.minY + (float(iy) + 0.5) * dyCell;
 
+    if (xIso > -1.35 && xIso < 3.75 && abs(yIso) < 1.25) {
+        uCurrMem.cells[idx] = StaticCellGpu(vec4(0.0), vec4(0.0, 0.0, 1.0, 0.0));
+        return;
+    }
+
     bool dynMask = false;
     for (uint k = 0u; k < pc.numTracks; ++k) {
         const TrackPriorGpu tr = uTracks.tracks[k];
@@ -80,31 +94,82 @@ void main() {
     }
     if (dynMask) atomicAdd(uStats.dynamicMaskedCount, 1u);
 
-    float voteSum = 0.0, viewsHit = 0.0, maxH = 0.0, brightVote = 0.0;
+    float viewsHit = 0.0;
+    uint fovHousingMask = 0u;
+    uint anchorHitMask[4] = uint[4](0u, 0u, 0u, 0u);
+    float anchorPeakE[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    vec3 anchorRefRgb[4] = vec3[4](vec3(-1.0), vec3(-1.0), vec3(-1.0), vec3(-1.0));
+    float maxH = 0.0;
+    float absGxSum = 0.0;
+    float absGySum = 0.0;
+    float brightVertVote = 0.0;
     const uint frameStride = pc.numViews * pc.gridW * pc.gridH;
     for (uint v = 0u; v < pc.numViews; ++v) {
         const VirtViewCamGpu cam = uViews.views[v];
+        const uint hGrp = viewHousingGroup(v);
         bool viewSawCell = false;
         for (int a = 0; a < 4; ++a) {
             const float z = pc.zAnchors[a];
             const vec3 pCam = (cam.camFromIsoEgo * vec4(xIso, yIso, z, 1.0)).xyz;
             if (pCam.z < 0.7 || pCam.z > 46.0) continue;
             const float px = cam.intr.z + cam.intr.x * pCam.x / pCam.z;
-            const float py = cam.intr.w + cam.intr.y * pCam.y / pCam.z;
+            const float py = cam.intr.y * pCam.y / pCam.z + cam.intr.w;
             const int gx = int(floor(px / 5.0)), gy = int(floor(py / 5.0));
             if (gx < 0 || gx >= int(pc.gridW) || gy < 0 || gy >= int(pc.gridH)) continue;
             const PatchTokenGpu tok = uRing.tok[pc.currSlot * frameStride + (v * pc.gridH + uint(gy)) * pc.gridW + uint(gx)];
             if (tok.app0.w < 0.5) continue;
             viewSawCell = true;
+            fovHousingMask |= (1u << hGrp);
+            const bool isSky = (tok.app0.z > tok.app0.y * 1.06) &&
+                               (tok.app0.z > tok.app0.x * 1.18) &&
+                               (tok.app1.x > 0.36);
+            const float absGx = abs(tok.app1.z);
+            const float absGy = abs(tok.app1.w);
             const float e = length(tok.app1.zw) + 1.5 * tok.app1.y;
-            voteSum += clamp(e * 3.0, 0.0, 1.0);
-            if (e > 0.05) { maxH = max(maxH, z); brightVote += (tok.app0.x + tok.app0.y) * 0.5; }
+            if (!isSky && e > 0.060 && absGx > 0.022 && absGx >= absGy * 0.55) {
+                const uint hBit = (1u << hGrp);
+                if (anchorHitMask[a] == 0u) {
+                    anchorRefRgb[a] = tok.app0.xyz;
+                    anchorHitMask[a] |= hBit;
+                    anchorPeakE[a] = max(anchorPeakE[a], clamp(e * 3.2, 0.0, 1.0));
+                } else if ((anchorHitMask[a] & hBit) == 0u &&
+                           length(tok.app0.xyz - anchorRefRgb[a]) < 0.20) {
+                    anchorHitMask[a] |= hBit;
+                    anchorPeakE[a] = max(anchorPeakE[a], clamp(e * 3.2, 0.0, 1.0));
+                }
+                absGxSum += absGx;
+                absGySum += absGy;
+                if (absGx > absGy * 1.25) {
+                    brightVertVote += (tok.app0.x + tok.app0.y) * 0.5;
+                }
+            }
         }
         if (viewSawCell) viewsHit += 1.0;
     }
 
+    const uint numFovHousings = uint(bitCount(fovHousingMask));
+    const float rIso = length(vec2(xIso - 1.2, yIso));
+    const float rangeWeight = clamp(1.0 - 0.012 * rIso, 0.60, 0.98);
+    float occObs = 0.0;
+    if (numFovHousings >= 2u) {
+        float stereoSum = 0.0;
+        for (int a = 0; a < 4; ++a) {
+            if (bitCount(anchorHitMask[a]) >= 2) {
+                stereoSum += anchorPeakE[a];
+                maxH = max(maxH, pc.zAnchors[a]);
+            }
+        }
+        occObs = min(stereoSum * 0.30, 1.0) * rangeWeight;
+    } else if (numFovHousings == 1u) {
+        if (rIso <= 16.0 && anchorHitMask[0] != 0u && anchorHitMask[1] != 0u && absGxSum > absGySum * 1.10) {
+            occObs = clamp(0.5 * (anchorPeakE[0] + anchorPeakE[1]), 0.0, 1.0) * rangeWeight;
+            for (int a = 0; a < 4; ++a) {
+                if (anchorHitMask[a] != 0u) maxH = max(maxH, pc.zAnchors[a]);
+            }
+        }
+    }
+
     const StaticCellGpu prev = uWarpedMem.cells[idx];
-    const float occObs = clamp(voteSum / max(viewsHit * 2.5, 1.0), 0.0, 1.0);
     const bool lockExpired = (prev.meta.x > 12.0 && viewsHit < 1.0);
     const bool lockedPrev = (prev.meta.z > 0.5) && !lockExpired;
     const bool unchangedLocked = lockedPrev && !dynMask && viewsHit >= 2.0 && abs(occObs - prev.featConf.x) < 0.12;
@@ -121,8 +186,9 @@ void main() {
     } else if (viewsHit > 0.0) {
         const float blend = (prev.featConf.w > 0.05) ? 0.35 : 1.0;
         outCell.featConf.x = mix(prev.featConf.x, occObs, blend);
-        outCell.featConf.y = max(prev.featConf.y * 0.9, maxH);
-        outCell.featConf.z = (brightVote > 0.5 && outCell.featConf.y > 1.2) ? float(SEM_SIGNAL_SIGN) : float(SEM_STATIC);
+        outCell.featConf.y = (occObs >= 0.05) ? max(prev.featConf.y * 0.9, maxH) : (prev.featConf.y * 0.85);
+        const bool isVertSign = (brightVertVote > 0.65) && (absGxSum > absGySum * 1.35) && (outCell.featConf.y > 1.2);
+        outCell.featConf.z = isVertSign ? float(SEM_SIGNAL_SIGN) : float(SEM_STATIC);
         outCell.featConf.w = clamp(prev.featConf.w * 0.85 + clamp(viewsHit * 0.28, 0.0, 0.55), 0.0, 1.0);
         const float locked = (outCell.featConf.w >= pc.lockThresh) ? 1.0 : 0.0;
         outCell.meta = vec4(0.0, viewsHit, locked, 1.0);
