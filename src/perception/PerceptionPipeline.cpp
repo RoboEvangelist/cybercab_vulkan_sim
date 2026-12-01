@@ -133,90 +133,92 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
                                                     bool enableShadows,
                                                     PerceptionFrameOutput& out,
                                                     GpuProfiler* profiler) {
-    const EgoState& ego = world.ego();
-    if (v15_) {
-        v15_->finishBatch1Cpu();
-    }
+  const EgoState& ego = world.ego();
+  if (v15_) {
+    v15_->finishBatch1Cpu();
+  }
 
-    soil_.readbackResults(out.soilCameras, out.soilPatches, out.forwardEpistemicSigma);
-    detr_.decodeAndLift3D(cfg_, rig, ego, out.detections2D, out.detections3D);
-    tracker_.update(dt, ego, out.detections3D);
-    tracker_.collectActiveTracks(out.tracks);
-    tracker_.exportTrackPriorsGpu(ego, trackPriorsScratch_);
+  soil_.readbackResults(out.soilCameras, out.soilPatches, out.forwardEpistemicSigma);
+  detr_.decodeAndLift3D(cfg_, rig, ego, out.detections2D, out.detections3D);
+  tracker_.update(dt, ego, out.detections3D);
+  tracker_.collectActiveTracks(out.tracks);
+  tracker_.exportTrackPriorsGpu(ego, trackPriorsScratch_);
 
-    // GPU Batch 2: BEVFormer (Temporal + Spatial) -> Occupancy + Flow + Shadows -> World Model
-    {
-        VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
-        if (profiler) profiler->beginStage(cmd, "5_bevformer", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        bev_.recordDispatch(cmd, cfg_, rig, ego, dt, out.soilCameras);
-        if (profiler) {
-            profiler->endStage(cmd, "5_bevformer", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-        if (v15_) {
-            v15_->recordBackEnd(cmd, ego, dt, trackPriorsScratch_, profiler);
-        }
-        if (profiler) {
-            profiler->beginStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-
-        occ_.recordDispatch(cmd, cfg_, ego, dt, trackPriorsScratch_, enableShadows);
-        if (profiler) {
-            profiler->endStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            profiler->beginStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-
-        wm_.recordDispatch(cmd, cfg_, ego, static_cast<uint32_t>(trackPriorsScratch_.size()));
-        bev_.copyCurrToPrev(cmd);
-        if (profiler) {
-            profiler->endStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-        ctx.endSingleTimeCommands(cmd);
-    }
-
-    out.bevSummary = bev_.readbackSummary();
-    occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
-    wm_.readbackGhosts(out.worldGhosts);
-    if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
-    if (gf3d_) {
-        const v15::StaticSpatialMemory* staticMemPtr = v15_ ? &v15_->staticMemory() : nullptr;
-        gf3d_->runStage(cfg_, ego, &rig, staticMemPtr, out);
-    } else {
-        out.gaussianFormer3D = {};
-    }
-    if (v15_) {
-        const std::vector<V15Gaussian3D>* gfGauss = gf3d_ ? &gf3d_->v15Gaussians() : nullptr;
-        v15_->finishBackEnd(ctx, ego, out, profiler, gfGauss);
-    } else if (gf3d_) {
-        out.v15Gaussians.assign(gf3d_->v15Gaussians().begin(),
-                                gf3d_->v15Gaussians().end());
-    } else {
-        out.v15Gaussians.clear();
-    }
-    if (wmSota_) {
-        wmSota_->stepFrame(cfg_, world, out, dt, out.worldModelSota);
-        if (hjepa_) {
-            hjepa_->runHierarchy(cfg_, world, out, *wmSota_, wmSota_->lastLatent(),
-                                 out.worldModelSota);
-        }
-        if (!out.worldModelSota.fmeaFallbackTriggered) {
-            out.forwardEpistemicSigma += std::max(
-              0.0f, out.worldModelSota.surpriseSigmaDelta - out.v15.surpriseSigmaDelta);
-        }
-    } else {
-        out.worldModelSota = {};
-    }
-
+  // GPU Batch 2: BEVFormer (Temporal + Spatial) -> Occupancy + Flow + Shadows -> World Model
+  {
+    VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
     if (profiler) {
-        profiler->resolveTimingsMs(out.gpuStageMs);
-    } else {
-        out.gpuStageMs.clear();
+      profiler->beginStage(cmd, "5_bevformer", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-    out.eval = evaluateAgainstGroundTruth(world, out);
-    double sumMs = 0.0;
-    for (const auto& kv : out.gpuStageMs) {
-        sumMs += kv.second;
+    bev_.recordDispatch(cmd, cfg_, rig, ego, dt, out.soilCameras);
+    if (profiler) {
+      profiler->endStage(cmd, "5_bevformer", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-    out.eval.totalPipelineMs = sumMs;
+    if (v15_) {
+      v15_->recordBackEnd(cmd, ego, dt, trackPriorsScratch_, profiler);
+    }
+    if (profiler) {
+      profiler->beginStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+
+    occ_.recordDispatch(cmd, cfg_, ego, dt, trackPriorsScratch_, enableShadows);
+    if (profiler) {
+      profiler->endStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      profiler->beginStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+
+    wm_.recordDispatch(cmd, cfg_, ego, static_cast<uint32_t>(trackPriorsScratch_.size()));
+    bev_.copyCurrToPrev(cmd);
+    if (profiler) {
+      profiler->endStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+    ctx.endSingleTimeCommands(cmd);
+  }
+
+  out.bevSummary = bev_.readbackSummary();
+  occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
+  wm_.readbackGhosts(out.worldGhosts);
+  if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
+  if (gf3d_) {
+    const v15::StaticSpatialMemory* staticMemPtr = v15_ ? &v15_->staticMemory() : nullptr;
+    gf3d_->runStage(cfg_, ego, &rig, staticMemPtr, out);
+  } else {
+    out.gaussianFormer3D = {};
+  }
+  if (v15_) {
+    const std::vector<V15Gaussian3D>* gfGauss = gf3d_ ? &gf3d_->v15Gaussians() : nullptr;
+    v15_->finishBackEnd(ctx, ego, out, profiler, gfGauss);
+  } else if (gf3d_) {
+    out.v15Gaussians.assign(gf3d_->v15Gaussians().begin(),
+                            gf3d_->v15Gaussians().end());
+  } else {
+    out.v15Gaussians.clear();
+  }
+  if (wmSota_) {
+    wmSota_->stepFrame(cfg_, world, out, dt, out.worldModelSota);
+    if (hjepa_) {
+      hjepa_->runHierarchy(cfg_, world, out, *wmSota_, wmSota_->lastLatent(),
+                           out.worldModelSota);
+    }
+    if (!out.worldModelSota.fmeaFallbackTriggered) {
+      out.forwardEpistemicSigma += std::max(
+        0.0f, out.worldModelSota.surpriseSigmaDelta - out.v15.surpriseSigmaDelta);
+    }
+  } else {
+    out.worldModelSota = {};
+  }
+
+  if (profiler) {
+    profiler->resolveTimingsMs(out.gpuStageMs);
+  } else {
+    out.gpuStageMs.clear();
+  }
+  out.eval = evaluateAgainstGroundTruth(world, out);
+  double sumMs = 0.0;
+  for (const auto& kv : out.gpuStageMs) {
+    sumMs += kv.second;
+  }
+  out.eval.totalPipelineMs = sumMs;
 }
 
 void PerceptionPipeline::runCamerasAndFrame(const VulkanContext& ctx,
