@@ -55,11 +55,11 @@ float queryGaussianFieldProb(const std::vector<V15Gaussian3D>& gaussians,
     gaussians, worldPt, horizonSec, true);
 }
 
-ComfortRolloutChoice selectComfortSubRollout(
+ComfortRolloutChoice selectComfortSubRolloutSoA(
   float baseLaneLat, float currentLat, float prevTargetLat,
   const EgoState& ego, const ClosedCatmullRomCurve3& centerline, float loopU,
   float lookaheadDist, float stopHorizonM,
-  const std::vector<V15Gaussian3D>& gaussians, const V15PolicyConfig& p) {
+  const RoadGaussianSoA& roadGaussians, const V15PolicyConfig& p) {
   const float laneSign = (baseLaneLat >= 0.0f) ? 1.0f : -1.0f;
   const float centerLat =
     laneSign * clampf(std::abs(baseLaneLat), p.minLaneAbsM, p.maxLaneAbsM);
@@ -103,7 +103,7 @@ ComfortRolloutChoice selectComfortSubRollout(
         }
       }
       float gaussCost = 0.0f, minGap = kUnboundedGapM;
-      if (!gaussians.empty()) {
+      if (!roadGaussians.empty()) {
         const float fOff =
           ego.centerOffsetForward + ego.hz * kFrontHullExtentFrac;
         const float predSpd = std::max(kMinPredHorizSpdMs, baseSpd * spScale);
@@ -117,13 +117,13 @@ ComfortRolloutChoice selectComfortSubRollout(
           const float latProbe = 0.26f * ego.hx;
           const float tPred = std::min(kMaxPredHorizSec, distAlong / predSpd);
           const Vec3 frPt = pts[s] + wpTan * fOff;
-          const float pObb = queryGaussianFieldProb(
-            gaussians, pts[s] + wpTan * ego.centerOffsetForward, tPred);
-          const float pFr = queryGaussianFieldProb(gaussians, frPt, tPred);
-          const float pFrL = queryGaussianFieldProb(
-            gaussians, frPt + wpLat * latProbe, tPred);
-          const float pFrR = queryGaussianFieldProb(
-            gaussians, frPt - wpLat * latProbe, tPred);
+          const float pObb = roadGaussians.queryOccupancyProb(
+            pts[s] + wpTan * ego.centerOffsetForward, tPred);
+          const float pFr = roadGaussians.queryOccupancyProb(frPt, tPred);
+          const float pFrL = roadGaussians.queryOccupancyProb(
+            frPt + wpLat * latProbe, tPred);
+          const float pFrR = roadGaussians.queryOccupancyProb(
+            frPt - wpLat * latProbe, tPred);
           const float prob = std::max({pObb, pFr, pFrL, pFrR});
           if (prob > p.gaussianOccThresh) {
             gaussCost += (prob - p.gaussianOccThresh) * p.gaussianOccCostGain;
@@ -145,12 +145,25 @@ ComfortRolloutChoice selectComfortSubRollout(
   return best;
 }
 
-void evaluateCorridorGaussians(
+ComfortRolloutChoice selectComfortSubRollout(
+  float baseLaneLat, float currentLat, float prevTargetLat,
+  const EgoState& ego, const ClosedCatmullRomCurve3& centerline, float loopU,
+  float lookaheadDist, float stopHorizonM,
+  const std::vector<V15Gaussian3D>& gaussians, const V15PolicyConfig& p) {
+  thread_local RoadGaussianSoA roadGaussians;
+  roadGaussians.packRoadBlocking(gaussians);
+  return selectComfortSubRolloutSoA(baseLaneLat, currentLat, prevTargetLat, ego,
+                                    centerline, loopU, lookaheadDist,
+                                    stopHorizonM, roadGaussians, p);
+}
+
+void evaluateCorridorGaussiansSoA(
+  const RoadGaussianSoA& roadGaussians,
   const std::vector<V15Gaussian3D>& gaussians, const std::vector<Vec3>& corrPts,
   const std::vector<float>& corrArc, float rssDist, const EgoState& ego,
   const V15PolicyConfig& p, float& ioMinObsDist, float& ioDesiredSpeed,
   bool& ioAeb, const char*& ioBehavior) {
-  if (gaussians.empty() || corrPts.size() < 2u ||
+  if (roadGaussians.empty() || corrPts.size() < 2u ||
       corrPts.size() != corrArc.size()) return;
   const float sinEgo = std::sin(ego.yaw), cosEgo = std::cos(ego.yaw);
   const float scanSpd = std::max(kMinPredHorizSpdMs, std::abs(ego.speed));
@@ -172,7 +185,7 @@ void evaluateCorridorGaussians(
         const Vec3 samplePt{
           ctr.x + latVec.x * (lSign * latOff), kCorridorSampleHeightM,
           ctr.z + latVec.z * (lSign * latOff)};
-        if (queryGaussianFieldProb(gaussians, samplePt, tPred) >=
+        if (roadGaussians.queryOccupancyProb(samplePt, tPred) >=
             p.gaussianSafetyStopProb) {
           minProbFwd = std::min(minProbFwd, sD);
           hit = classifyCorridorHit(gaussians, samplePt, tPred, sinEgo, cosEgo);
@@ -219,6 +232,18 @@ void evaluateCorridorGaussians(
       std::max(0.0f, minProbFwd - rssDist) * kStaticGaussRampGain;
     ioDesiredSpeed = std::min(ioDesiredSpeed, ramp);
   }
+}
+
+void evaluateCorridorGaussians(
+  const std::vector<V15Gaussian3D>& gaussians, const std::vector<Vec3>& corrPts,
+  const std::vector<float>& corrArc, float rssDist, const EgoState& ego,
+  const V15PolicyConfig& p, float& ioMinObsDist, float& ioDesiredSpeed,
+  bool& ioAeb, const char*& ioBehavior) {
+  thread_local RoadGaussianSoA roadGaussians;
+  roadGaussians.packRoadBlocking(gaussians);
+  evaluateCorridorGaussiansSoA(roadGaussians, gaussians, corrPts, corrArc,
+                               rssDist, ego, p, ioMinObsDist, ioDesiredSpeed,
+                               ioAeb, ioBehavior);
 }
 
 void evaluateCorridorGaussians(

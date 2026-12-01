@@ -1,4 +1,5 @@
 #include "planning/v15/AutoregressivePolicy.hpp"
+#include "perception/v15/RoadGaussianSoA.hpp"
 #include "planning/RssCorridor.hpp"
 #include "planning/SafetyCommon.hpp"
 #include "planning/sota/WorldModelGuidance.hpp"
@@ -159,15 +160,18 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   int bestIdx = curLane;
   float bestScore = std::numeric_limits<float>::infinity();
 
+  thread_local RoadGaussianSoA roadGaussians;
+  roadGaussians.packRoadBlocking(perc.v15Gaussians);
+
   for (int c = 0; c < kNumLaneCands; ++c) {
     const float baseC = sirenYield
       ? ((c == 0) ? p.sirenRightPullM : baseLats[curLane])
       : computeTruckShyOffset(baseLats[c], ego, perc.tracks, p);
     const ComfortRolloutChoice choice = sirenYield
       ? ComfortRolloutChoice{baseC, kUnitSpeedScale, 0.0f, 0.0f, kUnboundedGapM}
-      : selectComfortSubRollout(
+      : selectComfortSubRolloutSoA(
           baseC, currentLat, (c == curLane) ? currentLat : baseLats[c], ego,
-          centerline, loopU, lookaheadDist, stopHorizonM, perc.v15Gaussians, p);
+          centerline, loopU, lookaheadDist, stopHorizonM, roadGaussians, p);
     candOffsets[c] = choice.targetLatM;
     candSpeedScale[c] = choice.speedScale;
     candLeadGap[c] = std::min(candLeadGap[c], choice.minGaussianGapM);
@@ -340,7 +344,7 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   const SafetyEvalNoAllocOutput safe = evaluateAutoregSafetyNoAlloc(
     world,
     {cfg, ego, perc, corrPts, corrArc, rssDist, candLeadGap[bestIdx], sirenYield,
-     staticBlocked[0] && staticBlocked[1], &cmd.optimalTrajectory},
+     staticBlocked[0] && staticBlocked[1], &cmd.optimalTrajectory, &roadGaussians},
     activelyCrossing ? "LANE_CHANGE_OVERTAKE" : "CRUISING", cruiseSpd);
 
   cmd.gear = safe.gear;

@@ -163,9 +163,16 @@ SafetyEvalNoAllocOutput evaluateAutoregSafetyNoAlloc(
     out.behavior = closePedVox ? "YIELDING_PEDESTRIAN" : "FOLLOWING_LEAD";
     if (in.ego.speed > kAebHoldMinSpdMs) out.aebTriggered = true;
   }
-  evaluateCorridorGaussians(in.perc.v15Gaussians, in.corrPts, in.corrArc,
-                            in.rssDist, in.ego, p, out.minForwardObsDist,
-                            out.desiredSpeed, out.aebTriggered, out.behavior);
+  if (in.roadGaussians != nullptr) {
+    evaluateCorridorGaussiansSoA(*in.roadGaussians, in.perc.v15Gaussians,
+                                 in.corrPts, in.corrArc, in.rssDist, in.ego, p,
+                                 out.minForwardObsDist, out.desiredSpeed,
+                                 out.aebTriggered, out.behavior);
+  } else {
+    evaluateCorridorGaussians(in.perc.v15Gaussians, in.corrPts, in.corrArc,
+                              in.rssDist, in.ego, p, out.minForwardObsDist,
+                              out.desiredSpeed, out.aebTriggered, out.behavior);
+  }
 
   const int egoLane = (in.ego.currentLateralOffset >= 0.0f) ? 1 : 0;
   const SignalPhase laneSig = world.signalPhaseForLane(egoLane);

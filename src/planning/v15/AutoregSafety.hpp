@@ -2,6 +2,7 @@
 // FSD v15 Module 7: FMEA soil MRM, RSS safety shield, signal/stop-sign hold, siren yield & Autoshift D/R.
 #include "config/SimConfig.hpp"
 #include "perception/PerceptionTypes.hpp"
+#include "perception/v15/RoadGaussianSoA.hpp"
 #include "world/WorldEngine.hpp"
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@ struct SafetyEvalInput {
     bool sirenYield;
     bool bothLanesStaticBlocked;
     const std::vector<Vec3>* plannedTraj = nullptr;
+    const RoadGaussianSoA* roadGaussians = nullptr;
 };
 
 struct SafetyEvalNoAllocOutput {
