@@ -156,21 +156,21 @@ private:
 
 } // namespace
 
-
 TraceLogger::~TraceLogger() {
-    close();
+  close();
 }
 
 bool TraceLogger::open(const std::string& jsonlPath) {
-    close();
-    file_.open(jsonlPath, std::ios::out | std::ios::trunc);
-    return file_.is_open();
+  close();
+  lineScratch_.reserve(8192u);
+  file_.open(jsonlPath, std::ios::out | std::ios::trunc);
+  return file_.is_open();
 }
 
 void TraceLogger::close() {
-    if (file_.is_open()) {
-        file_.close();
-    }
+  if (file_.is_open()) {
+    file_.close();
+  }
 }
 
 void TraceLogger::logFrame(int stepIdx, float simTimeSec,
@@ -179,10 +179,11 @@ void TraceLogger::logFrame(int stepIdx, float simTimeSec,
                            const PlannerCommand& cmd,
                            const PerceptionFrameOutput& perc,
                            const ContactEvent& contact) {
-    if (!file_.is_open()) return;
-    file_ << formatFrameJson(stepIdx, simTimeSec, cfg, ego, cmd, perc, contact) << "\n";
+  if (!file_.is_open()) return;
+  formatFrameJsonTo(lineScratch_, stepIdx, simTimeSec, cfg, ego, cmd, perc, contact);
+  lineScratch_.push_back('\n');
+  file_.write(lineScratch_.data(), static_cast<std::streamsize>(lineScratch_.size()));
 }
-
 
 void TraceLogger::formatFrameJsonTo(std::string& out,
                                     int stepIdx, float simTimeSec,
@@ -191,49 +192,46 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
                                     const PlannerCommand& cmd,
                                     const PerceptionFrameOutput& perc,
                                     const ContactEvent& contact) {
-  out = formatFrameJson(stepIdx, simTimeSec, cfg, ego, cmd, perc, contact);
-}
+  if (out.capacity() < 4096u) out.reserve(4096u);
+  JsonWriter jw(out);
+  jw.fieldInt("step", stepIdx);
+  jw.fieldFloat("time_sec", simTimeSec);
 
-std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
-                                         const SimConfig& cfg,
-                                         const EgoState& ego,
-                                         const PlannerCommand& cmd,
-                                         const PerceptionFrameOutput& perc,
-                                         const ContactEvent& contact) {
-    Json::Value root;
-    root["step"] = stepIdx;
-    root["time_sec"] = finiteOrZero(simTimeSec);
+  jw.beginObject("ego");
+  jw.fieldFloat("x", ego.pos.x);
+  jw.fieldFloat("z", ego.pos.z);
+  jw.fieldFloat("yaw", ego.yaw);
+  jw.fieldFloat("speed_ms", ego.speed);
+  jw.fieldFloat("accel_ms2", ego.accel);
+  jw.fieldFloat("steer_rad", ego.steerAngle);
+  jw.fieldFloat("pitch_rad", ego.pitch);
+  jw.fieldFloat("roll_rad", ego.roll);
+  jw.fieldStr("behavior", cmd.behaviorState);
+  jw.fieldFloat("rss_safe_dist_m", cmd.rssSafeDist);
+  jw.fieldFloat("min_obs_dist_m", cmd.minObstacleDist);
+  jw.fieldBool("aeb_active", cmd.aebActive);
+  jw.endObject();
 
-    Json::Value jEgo;
-    jEgo["x"] = finiteOrZero(ego.pos.x);
-    jEgo["z"] = finiteOrZero(ego.pos.z);
-    jEgo["yaw"] = finiteOrZero(ego.yaw);
-    jEgo["speed_ms"] = finiteOrZero(ego.speed);
-    jEgo["accel_ms2"] = finiteOrZero(ego.accel);
-    jEgo["steer_rad"] = finiteOrZero(ego.steerAngle);
-    jEgo["pitch_rad"] = finiteOrZero(ego.pitch);
-    jEgo["roll_rad"] = finiteOrZero(ego.roll);
-    jEgo["behavior"] = cmd.behaviorState;
-    jEgo["rss_safe_dist_m"] = finiteOrZero(cmd.rssSafeDist);
-    jEgo["min_obs_dist_m"] = finiteOrZero(cmd.minObstacleDist);
-    jEgo["aeb_active"] = cmd.aebActive;
-    root["ego"] = jEgo;
-
-    Json::Value jSoil(Json::arrayValue);
-    for (int c = 0; c < 8; ++c) {
-        Json::Value sc;
-        sc["cam"] = cfg.cameras[c].id;
-        sc["gt_soiled"] = cfg.cameras[c].soiled;
-        sc["soil_prob"] = finiteOrZero(perc.soilCameras[c].meanSoilProb);
-        sc["token_weight"] = finiteOrZero(perc.soilCameras[c].tokenWeight);
-        sc["epistemic_var"] = finiteOrZero(perc.soilCameras[c].meanEpistemicVar);
-        jSoil.append(sc);
+  jw.beginArray("soil");
+  for (int c = 0; c < 8; ++c) {
+    jw.beginElemObject();
+    if (c < static_cast<int>(cfg.cameras.size())) {
+      jw.fieldStr("cam", cfg.cameras[c].id);
+      jw.fieldBool("gt_soiled", cfg.cameras[c].soiled);
+    } else {
+      jw.fieldStr("cam", "");
+      jw.fieldBool("gt_soiled", false);
     }
-    root["soil"] = jSoil;
-    root["forward_epistemic_sigma"] = finiteOrZero(perc.forwardEpistemicSigma);
-    root["soiled_fwd_cams"] =
-      safety::countSoiledForwardCameras(perc.soilCameras);
+    jw.fieldFloat("soil_prob", perc.soilCameras[c].meanSoilProb);
+    jw.fieldFloat("token_weight", perc.soilCameras[c].tokenWeight);
+    jw.fieldFloat("epistemic_var", perc.soilCameras[c].meanEpistemicVar);
+    jw.endObject();
+  }
+  jw.endArray();
+  jw.fieldFloat("forward_epistemic_sigma", perc.forwardEpistemicSigma);
+  jw.fieldInt("soiled_fwd_cams", safety::countSoiledForwardCameras(perc.soilCameras));
 
+  jw.beginArray("tracks");
     Json::Value jTracks(Json::arrayValue);
     for (const auto& t : perc.tracks) {
         Json::Value jt;
@@ -252,20 +250,20 @@ std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
       jt["corrob_mask"] = static_cast<int>(t.corroboratingCamMask);
         jTracks.append(jt);
     }
-    root["tracks"] = jTracks;
+    jw.rawJsonField("tracks", jTracks);
 
     Json::Value jBev;
     jBev["observed_cells"] = perc.bevSummary.observedCells;
     jBev["mean_observability"] = finiteOrZero(perc.bevSummary.meanObservability);
     jBev["mean_epistemic_var"] = finiteOrZero(perc.bevSummary.meanEpistemicVar);
-    root["bevformer"] = jBev;
+    jw.rawJsonField("bevformer", jBev);
 
-    root["observed_voxels"] = static_cast<int>(perc.activeVoxels.size());
-    root["shadow_voxels"] = static_cast<int>(perc.shadowVoxels.size());
-    root["world_ghosts"] = static_cast<int>(perc.worldGhosts.size());
-    root["detections_2d"] = static_cast<int>(perc.detections2D.size());
-    root["detections_3d"] = static_cast<int>(perc.detections3D.size());
+  jw.fieldInt("shadow_voxels", static_cast<int>(perc.shadowVoxels.size()));
+  jw.fieldInt("world_ghosts", static_cast<int>(perc.worldGhosts.size()));
+  jw.fieldInt("detections_2d", static_cast<int>(perc.detections2D.size()));
+  jw.fieldInt("detections_3d", static_cast<int>(perc.detections3D.size()));
 
+  jw.beginObject("eval_metrics");
     Json::Value jEval;
     jEval["det_recall"] = finiteOrZeroD(perc.eval.detRecall);
     jEval["det_precision"] = finiteOrZeroD(perc.eval.detPrecision);
@@ -279,13 +277,13 @@ std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
     jEval["truck_ped_voxels"] = perc.eval.truckPedVoxels;
     jEval["sign_pole_voxels"] = perc.eval.signPoleVoxels;
     jEval["total_pipeline_ms"] = finiteOrZeroD(perc.eval.totalPipelineMs);
-    root["eval_metrics"] = jEval;
+    jw.rawJsonField("eval_metrics", jEval);
 
     Json::Value jGpu;
     for (const auto& kv : perc.gpuStageMs) {
         jGpu[kv.first] = finiteOrZeroD(kv.second);
     }
-    root["gpu_stage_ms"] = jGpu;
+    jw.rawJsonField("gpu_stage_ms", jGpu);
 
   if (perc.v15.active) {
     Json::Value jV15;
@@ -309,7 +307,7 @@ std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
     jV15["effective_speedup_x"] = finiteOrZero(perc.v15.effectiveSpeedupX);
     jV15["gaussian_count"] = static_cast<int>(perc.v15Gaussians.size());
     jV15["reality_view_bytes"] = static_cast<int>(perc.v15RealityRgba.size());
-    root["v15"] = jV15;
+    jw.rawJsonField("v15", jV15);
   }
 
   if (perc.gaussianFormer3D.active) {
@@ -325,7 +323,7 @@ std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
       finiteOrZero(perc.gaussianFormer3D.meanSemanticConf);
     jGf["mean_scale_m"] = finiteOrZero(perc.gaussianFormer3D.meanScaleM);
     jGf["attn_residual_m"] = finiteOrZero(perc.gaussianFormer3D.attnResidualM);
-    root["gaussianformer3d"] = jGf;
+    jw.rawJsonField("gaussianformer3d", jGf);
   }
 
   if (perc.worldModelSota.active) {
@@ -351,15 +349,26 @@ std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
     jWm["rec_speed_scale"] =
       finiteOrZero(perc.worldModelSota.recommendedSpeedScale);
     jWm["stage_cpu_ms"] = finiteOrZeroD(perc.worldModelSota.stageCpuMs);
-    root["world_model_sota"] = jWm;
+    jw.rawJsonField("world_model_sota", jWm);
   }
 
-    root["sat_contact"] = contact.occurred;
-    if (contact.occurred) root["sat_contact_other"] = contact.otherId;
 
-    Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
-    return Json::writeString(wb, root);
+  if (contact.occurred) {
+    jw.fieldStr("sat_contact_other", contact.otherId);
+  }
+  jw.finish();
+}
+
+std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,
+                                         const SimConfig& cfg,
+                                         const EgoState& ego,
+                                         const PlannerCommand& cmd,
+                                         const PerceptionFrameOutput& perc,
+                                         const ContactEvent& contact) {
+  std::string out;
+  out.reserve(4096u);
+  formatFrameJsonTo(out, stepIdx, simTimeSec, cfg, ego, cmd, perc, contact);
+  return out;
 }
 
 } // namespace cybercab
