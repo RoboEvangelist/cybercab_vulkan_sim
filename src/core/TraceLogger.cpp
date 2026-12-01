@@ -232,59 +232,59 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
   jw.fieldInt("soiled_fwd_cams", safety::countSoiledForwardCameras(perc.soilCameras));
 
   jw.beginArray("tracks");
-    Json::Value jTracks(Json::arrayValue);
-    for (const auto& t : perc.tracks) {
-        Json::Value jt;
-        jt["id"] = t.trackId;
-        jt["sem"] = static_cast<int>(t.semantic);
-        jt["x"] = finiteOrZero(t.worldPos.x);
-        jt["z"] = finiteOrZero(t.worldPos.z);
-        jt["vx"] = finiteOrZero(t.worldVel.x);
-        jt["vz"] = finiteOrZero(t.worldVel.z);
-        jt["score"] = finiteOrZero(t.score);
-        jt["pos_sigma_m"] = finiteOrZero(t.posSigmaM);
-        jt["low_conf_stage2"] = t.matchedLowConf;
-      jt["hits"] = t.hits;
-      jt["age_sec"] = finiteOrZero(t.timeSinceUpdateSec);
-      jt["corrob_cams"] = t.corroboratingCamCount;
-      jt["corrob_mask"] = static_cast<int>(t.corroboratingCamMask);
-        jTracks.append(jt);
-    }
-    jw.rawJsonField("tracks", jTracks);
+  for (const auto& t : perc.tracks) {
+    jw.beginElemObject();
+    jw.fieldInt("id", t.trackId);
+    jw.fieldInt("sem", static_cast<int>(t.semantic));
+    jw.fieldFloat("x", t.worldPos.x);
+    jw.fieldFloat("z", t.worldPos.z);
+    jw.fieldFloat("vx", t.worldVel.x);
+    jw.fieldFloat("vz", t.worldVel.z);
+    jw.fieldFloat("score", t.score);
+    jw.fieldFloat("pos_sigma_m", t.posSigmaM);
+    jw.fieldBool("low_conf_stage2", t.matchedLowConf);
+    jw.fieldInt("hits", t.hits);
+    jw.fieldFloat("age_sec", t.timeSinceUpdateSec);
+    jw.fieldInt("corrob_cams", t.corroboratingCamCount);
+    jw.fieldInt("corrob_mask", static_cast<int>(t.corroboratingCamMask));
+    jw.endObject();
+  }
+  jw.endArray();
 
-    Json::Value jBev;
-    jBev["observed_cells"] = perc.bevSummary.observedCells;
-    jBev["mean_observability"] = finiteOrZero(perc.bevSummary.meanObservability);
-    jBev["mean_epistemic_var"] = finiteOrZero(perc.bevSummary.meanEpistemicVar);
-    jw.rawJsonField("bevformer", jBev);
+  jw.beginObject("bevformer");
+  jw.fieldInt("observed_cells", perc.bevSummary.observedCells);
+  jw.fieldFloat("mean_observability", perc.bevSummary.meanObservability);
+  jw.fieldFloat("mean_epistemic_var", perc.bevSummary.meanEpistemicVar);
+  jw.endObject();
 
+  jw.fieldInt("observed_voxels", static_cast<int>(perc.activeVoxels.size()));
   jw.fieldInt("shadow_voxels", static_cast<int>(perc.shadowVoxels.size()));
   jw.fieldInt("world_ghosts", static_cast<int>(perc.worldGhosts.size()));
   jw.fieldInt("detections_2d", static_cast<int>(perc.detections2D.size()));
   jw.fieldInt("detections_3d", static_cast<int>(perc.detections3D.size()));
 
   jw.beginObject("eval_metrics");
-    Json::Value jEval;
-    jEval["det_recall"] = finiteOrZeroD(perc.eval.detRecall);
-    jEval["det_precision"] = finiteOrZeroD(perc.eval.detPrecision);
-    jEval["pos_rmse_m"] = finiteOrZeroD(perc.eval.trackPosRmseM);
-    jEval["matched_gt"] = perc.eval.matchedGtObjects;
-    jEval["total_gt"] = perc.eval.totalGtDynamic;
-    jEval["ghost_ped_dets"] = perc.eval.ghostPedDetections;
-    jEval["ghost_veh_dets"] = perc.eval.ghostVehDetections;
-    jEval["misclassified_trucks"] = perc.eval.misclassifiedTrucks;
-    jEval["truck_veh_voxels"] = perc.eval.truckVehVoxels;
-    jEval["truck_ped_voxels"] = perc.eval.truckPedVoxels;
-    jEval["sign_pole_voxels"] = perc.eval.signPoleVoxels;
-    jEval["total_pipeline_ms"] = finiteOrZeroD(perc.eval.totalPipelineMs);
-    jw.rawJsonField("eval_metrics", jEval);
+  jw.fieldDouble("det_recall", perc.eval.detRecall);
+  jw.fieldDouble("det_precision", perc.eval.detPrecision);
+  jw.fieldDouble("pos_rmse_m", perc.eval.trackPosRmseM);
+  jw.fieldInt("matched_gt", perc.eval.matchedGtObjects);
+  jw.fieldInt("total_gt", perc.eval.totalGtDynamic);
+  jw.fieldInt("ghost_ped_dets", perc.eval.ghostPedDetections);
+  jw.fieldInt("ghost_veh_dets", perc.eval.ghostVehDetections);
+  jw.fieldInt("misclassified_trucks", perc.eval.misclassifiedTrucks);
+  jw.fieldInt("truck_veh_voxels", perc.eval.truckVehVoxels);
+  jw.fieldInt("truck_ped_voxels", perc.eval.truckPedVoxels);
+  jw.fieldInt("sign_pole_voxels", perc.eval.signPoleVoxels);
+  jw.fieldDouble("total_pipeline_ms", perc.eval.totalPipelineMs);
+  jw.endObject();
 
-    Json::Value jGpu;
-    for (const auto& kv : perc.gpuStageMs) {
-        jGpu[kv.first] = finiteOrZeroD(kv.second);
-    }
-    jw.rawJsonField("gpu_stage_ms", jGpu);
+  jw.beginObject("gpu_stage_ms");
+  for (const auto& kv : perc.gpuStageMs) {
+    jw.fieldDouble(kv.first, kv.second);
+  }
+  jw.endObject();
 
+  if (perc.v15.active) {
   if (perc.v15.active) {
     Json::Value jV15;
     jV15["active"] = true;
