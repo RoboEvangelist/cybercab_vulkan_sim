@@ -26,7 +26,11 @@ float tokenDiff(const PatchTokenGpu& a, const PatchTokenGpu& b) {
 
 } // namespace
 
-void LatentPredictor::reset() { last_ = {}; }
+void LatentPredictor::reset() {
+  last_ = {};
+  cachedRingHandle_ = VK_NULL_HANDLE;
+  cachedSlot_ = -1;
+}
 
 LatentEvalResult LatentPredictor::evaluateTokens(const PatchTokenGpu* prevSlot, const PatchTokenGpu* currSlot,
                                                  const EgoState& prevEgo, const EgoState& currEgo,
@@ -105,29 +109,45 @@ LatentEvalResult LatentPredictor::evaluateTokens(const PatchTokenGpu* prevSlot, 
 
 LatentEvalResult LatentPredictor::evaluate(const PatchTokenizer& patches, const StaticSpatialMemory& staticMem,
                                            const V15PolicyConfig& policy) {
-    const float skipRatio = staticMem.readbackStats().selectiveRefreshSkipRatio;
-    const uint32_t valid = patches.validSlots();
-    if (patches.ringSSBO().handle() == VK_NULL_HANDLE || valid == 0u) {
-        last_ = {};
-        last_.telemetry.staticSkipRatio = clampf(skipRatio, 0.0f, 1.0f);
-        return last_;
-    }
-    const uint32_t currSlot = patches.latestWrittenSlot();
-    currScratch_.resize(kFrameN);
-    patches.ringSSBO().download(currScratch_.data(), kFrameN * sizeof(PatchTokenGpu),
-                                static_cast<VkDeviceSize>(currSlot) * kFrameN * sizeof(PatchTokenGpu));
-    const PatchTokenGpu* prevPtr = nullptr;
-    uint32_t prevSlot = currSlot;
-    if (valid >= 2u) {
-        prevSlot = (currSlot + PatchTokenizer::kHistoryFrames - 1u) % PatchTokenizer::kHistoryFrames;
-        prevScratch_.resize(kFrameN);
-        patches.ringSSBO().download(prevScratch_.data(), kFrameN * sizeof(PatchTokenGpu),
-                                    static_cast<VkDeviceSize>(prevSlot) * kFrameN * sizeof(PatchTokenGpu));
-        prevPtr = prevScratch_.data();
-    }
-    const auto& egos = patches.slotEgoStates();
-    last_ = evaluateTokens(prevPtr, currScratch_.data(), egos[prevSlot], egos[currSlot], valid, skipRatio, policy);
+  const float skipRatio = staticMem.readbackStats().selectiveRefreshSkipRatio;
+  const uint32_t valid = patches.validSlots();
+  const VkBuffer ringHandle = patches.ringSSBO().handle();
+  if (ringHandle == VK_NULL_HANDLE || valid == 0u) {
+    last_ = {};
+    cachedRingHandle_ = VK_NULL_HANDLE;
+    cachedSlot_ = -1;
+    last_.telemetry.staticSkipRatio = clampf(skipRatio, 0.0f, 1.0f);
     return last_;
+  }
+  const uint32_t currSlot = patches.latestWrittenSlot();
+  const PatchTokenGpu* prevPtr = nullptr;
+  uint32_t prevSlot = currSlot;
+  if (valid >= 2u) {
+    prevSlot =
+      (currSlot + PatchTokenizer::kHistoryFrames - 1u) %
+      PatchTokenizer::kHistoryFrames;
+    if (cachedRingHandle_ == ringHandle &&
+        cachedSlot_ == static_cast<int>(prevSlot) &&
+        currScratch_.size() == kFrameN) {
+      std::swap(prevScratch_, currScratch_);
+    } else {
+      prevScratch_.resize(kFrameN);
+      patches.ringSSBO().download(
+        prevScratch_.data(), kFrameN * sizeof(PatchTokenGpu),
+        static_cast<VkDeviceSize>(prevSlot) * kFrameN * sizeof(PatchTokenGpu));
+    }
+    prevPtr = prevScratch_.data();
+  }
+  currScratch_.resize(kFrameN);
+  patches.ringSSBO().download(
+    currScratch_.data(), kFrameN * sizeof(PatchTokenGpu),
+    static_cast<VkDeviceSize>(currSlot) * kFrameN * sizeof(PatchTokenGpu));
+  cachedRingHandle_ = ringHandle;
+  cachedSlot_ = static_cast<int>(currSlot);
+  const auto& egos = patches.slotEgoStates();
+  last_ = evaluateTokens(prevPtr, currScratch_.data(), egos[prevSlot],
+                         egos[currSlot], valid, skipRatio, policy);
+  return last_;
 }
 
 } // namespace cybercab::v15

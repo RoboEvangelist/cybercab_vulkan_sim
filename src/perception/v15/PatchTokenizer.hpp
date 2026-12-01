@@ -65,6 +65,8 @@ private:
     VulkanBuffer specsSSBO_, ringSSBO_;
     uint32_t headSlot_ = 0, lastWrittenSlot_ = 0, validSlots_ = 0;
     std::array<EgoState, kHistoryFrames> slotEgos_{};
+    std::array<VirtPluckerSpecGpu, kNumViews> uploadedSpecs_{};
+    bool hasUploadedSpecs_ = false;
 };
 
 } // namespace cybercab::v15

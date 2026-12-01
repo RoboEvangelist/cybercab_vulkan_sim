@@ -35,6 +35,8 @@ public:
 
 private:
     LatentEvalResult last_{};
+    mutable VkBuffer cachedRingHandle_ = VK_NULL_HANDLE;
+    mutable int cachedSlot_ = -1;
     mutable std::vector<PatchTokenGpu> currScratch_;
     mutable std::vector<PatchTokenGpu> prevScratch_;
 };

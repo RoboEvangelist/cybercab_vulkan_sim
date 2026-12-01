@@ -1,6 +1,7 @@
 #include "perception/v15/PatchTokenizer.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 
 namespace cybercab::v15 {
@@ -25,8 +26,9 @@ void PatchTokenizer::init(const VulkanContext& ctx, const VirtualCameraRectifier
     const VkMemoryPropertyFlags mem = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     specsSSBO_.create(ctx, static_cast<VkDeviceSize>(kNumViews) * sizeof(VirtPluckerSpecGpu),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
-    ringSSBO_.create(ctx, static_cast<VkDeviceSize>(kHistoryFrames) * kTokensPerFrame * sizeof(PatchTokenGpu),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
+    ringSSBO_.createHostReadback(
+      ctx, static_cast<VkDeviceSize>(kHistoryFrames) * kTokensPerFrame * sizeof(PatchTokenGpu),
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     const VkDescriptorBufferInfo infos[4] = {
         rectifier.virtLinearSSBO().descriptorInfo(),
@@ -40,6 +42,7 @@ void PatchTokenizer::init(const VulkanContext& ctx, const VirtualCameraRectifier
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[i], nullptr};
     }
     vkUpdateDescriptorSets(ctx.device(), 4, writes, 0, nullptr);
+    hasUploadedSpecs_ = false;
     reset();
     updateSpecs(rectifier);
 }
@@ -57,18 +60,25 @@ void PatchTokenizer::destroy() {
     specsSSBO_.destroy();
     pipe_.destroy();
     set_ = VK_NULL_HANDLE;
+    hasUploadedSpecs_ = false;
     ctx_ = nullptr;
     reset();
 }
 
 void PatchTokenizer::updateSpecs(const VirtualCameraRectifier& rectifier) {
-    if (!ctx_) return;
-    std::array<VirtPluckerSpecGpu, kNumViews> specs{};
-    for (int v = 0; v < kNumViews; ++v) {
-        const auto& vs = rectifier.viewSpec(v);
-        specs[v] = {vs.uprightVehFromVirtCam, {vs.intr.fx, vs.intr.fy, vs.intr.cx, vs.intr.cy}};
-    }
+  if (!ctx_) return;
+  std::array<VirtPluckerSpecGpu, kNumViews> specs{};
+  for (int v = 0; v < kNumViews; ++v) {
+    const auto& vs = rectifier.viewSpec(v);
+    specs[v] = {vs.uprightVehFromVirtCam,
+                {vs.intr.fx, vs.intr.fy, vs.intr.cx, vs.intr.cy}};
+  }
+  if (!hasUploadedSpecs_ ||
+      std::memcmp(uploadedSpecs_.data(), specs.data(), sizeof(specs)) != 0) {
     specsSSBO_.upload(specs.data(), sizeof(specs));
+    uploadedSpecs_ = specs;
+    hasUploadedSpecs_ = true;
+  }
 }
 
 void PatchTokenizer::recordDispatch(VkCommandBuffer cmd, float dt) {
