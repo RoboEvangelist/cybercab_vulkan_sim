@@ -7,23 +7,24 @@ A modular, zero-hot-path-allocation **C++ + Vulkan** simulation of the **Tesla C
 - **Configurable Architecture Switch (`simulation.pipeline_version` in `config/cybercab_sim.yaml` or `--pipeline v14|v15`):**
   - **`v14` (default):** RT-DETR + ByteTrack + BEVFormer + 4D Occupancy/Flow + Occlusion Shadows + World Model + quintic RSS planner (`01_soil_detect`..`06_world_model`).
   - **`v15` (opt-in):** All 7 FSD v15 modules gated behind `cfg.isV15()`:
-    1. **ISP-Bypass Photon Front-End & Calibration:** 14-bit linear photon tensor (`photon.glsl`), Poisson-Gaussian noise, log illumination/detail frequency split (`v15_freq_split.comp`), plus condition-aware logit-temperature calibration ([`ConfidenceCalibrator.hpp`](src/perception/ConfidenceCalibrator.hpp)).
+    1. **ISP-Bypass Photon Front-End & Calibration:** 14-bit linear photon tensor (`photon.glsl`), Poisson-Gaussian noise, log illumination/detail frequency split (`v15_freq_split.comp`), [`LinearBoxDownsampler`](src/perception/v15/LinearBoxDownsampler.hpp), plus condition-aware logit-temperature calibration ([`ConfidenceCalibrator.hpp`](src/perception/ConfidenceCalibrator.hpp)).
     2. **Online Self-Calibration & Dual-Branch Virtual Rectifier:** 36-frame sliding-window Manhattan IRLS pitch/roll solver (`v15_self_calib.comp`) + 10 virtual pinhole views incl. VRU `-12 deg` and Elevated `+5 deg` (`v15_virtual_rectify.comp`).
     3. **Multimodal Tokenization & Pure-Vision Signal FSM:** 48 kHz quad-mic `AudioTokenizer` (Doppler + 360-deg siren bearing), 100 Hz `KinematicNavEncoder`, 5x5 Plucker `PatchTokenizer` ring (`7,680` tokens/frame, `v15_patch_tokenize.comp`), and pure-vision traffic light classifier/lane associator/HMM-FSM ([`SignalPerception.hpp`](src/perception/SignalPerception.hpp)).
     4. **Self-Supervised Latent Predictor (`LatentPredictor`):** Forward-corridor novelty inflation on `forwardEpistemicSigma` plus sparse/KV-cache/FP16 compute telemetry.
-    5. **Persistent SE(3) Static Spatial Memory:** Ego-warped `60x40` static map with dynamic occlusion masking & selective refresh skipping (`v15_static_memory.comp`).
-    6. **3D/4D Gaussian World Model & Open-Set Protection:** GaussianFormer-2 occupancy, 4D rollout, Zwicker/Kerbl EWA `320x180` splatting (`v15_gaussian_splat.comp`), and `v15` raised-cargo + grounded on-road static voxel protection ([`StaticVoxelGuard.hpp`](src/planning/v15/StaticVoxelGuard.hpp)).
+    5. **Persistent SE(3) Static Spatial Memory:** Ego-warped `60x40` static map with dynamic occlusion masking, selective refresh skipping, physical camera-housing stereo grouping, and range-weighted RGB/vertical-edge consensus (`v15_static_memory.comp`).
+    6. **3D/4D Gaussian World Model & Open-Set Protection:** GaussianFormer-2 occupancy, 4D rollout, Zwicker/Kerbl EWA `320x180` splatting (`v15_gaussian_splat.comp`), SIMD-friendly [`RoadGaussianSoA`](src/perception/v15/RoadGaussianSoA.hpp) occupancy cache, zero-alloc empty-space spatial filters ([`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp)), and `v15` raised-cargo + grounded on-road static voxel protection ([`StaticVoxelGuard.hpp`](src/planning/v15/StaticVoxelGuard.hpp)).
     7. **Autoregressive Middle-of-Lane Planner (`AutoregressivePolicy` + `AutoregSafety`):** Sequential `(x, y, v, kappa)` lane-center rollout (`+/-1.95 m`), bounded truck shy-away, `YIELDING_SIREN`, and `Autoshift D/R`.
 - **Stage 1 Spatial Representation Switch (`simulation.spatial_rep_mode` or `--spatial-rep legacy|gaussianformer3d`):**
   - **`legacy` (default):** Existing BEVFormer/OccupancyFlowNet voxel path (`v14`) and GPU `GaussianWorldModel::updateFromPerception` (`v15`).
-  - **`gaussianformer3d` (opt-in, ICRA 2026 / arXiv:2505.10685):** Replaces Stage-1 spatial construction with [`GaussianFormer3DPipeline`](src/perception/sota/GaussianFormer3DPipeline.hpp) (`VoxelToGaussianInit` -> `DeformableAttention3D` -> `GaussianToVoxelSplatter`), with YAML voxel/volume tuning (`occupancy_flow.step_x/y/z` + `gaussianformer3d.splat_voxel_step_x/y/z`, `voxel_scale_x/y/z`, `splat_sigma_cutoff_sq`, `max_gaussians`, `min_voxel_occ_prob`).
+  - **`gaussianformer3d` (opt-in, ICRA 2026 / arXiv:2505.10685):** Replaces Stage-1 spatial construction with [`GaussianFormer3DPipeline`](src/perception/sota/GaussianFormer3DPipeline.hpp) (`VoxelToGaussianInit` with [`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp) sign-bleed, vehicle-ray & grounded-column filtering -> `DeformableAttention3D` -> `GaussianToVoxelSplatter`), with YAML voxel/volume tuning (`occupancy_flow.step_x/y/z` + `gaussianformer3d.splat_voxel_step_x/y/z`, `voxel_scale_x/y/z`, `splat_sigma_cutoff_sq`, `max_gaussians`, `min_voxel_occ_prob`).
   - **A/B Summary ([report](docs/v15/stage1_gaussianformer3d_ab_report.md)):** Improves dynamic voxel precision (`0.881 -> 0.919`, `0.945` at `0.5m` splat step), Gaussian GT occupancy (`0.301 -> 0.459`, `0.512` hit), open-set `BARRIER` efficiency (`707 -> 323` voxels, `0.29 -> 1.02 m` clearance), and `v15` nominal/hardbrake/glare smoothness at `0.34-0.54 ms` CPU stage time (`11.62-19.40 ms` mean wall time under `RelWithDebInfo`) and `0` steady-state heap allocs.
 - **Stage 2/3 World Model & Hierarchical JEPA Switch (`simulation.world_model_mode` or `--world-model legacy|lewm|hjepa`):**
   - **`legacy` (default):** Existing Stage-2 world model and planners.
   - **`lewm` (opt-in, [arXiv:2603.19312](https://arxiv.org/abs/2603.19312)):** SIGReg-regularized `16D` latent encoder ([`LeWmSceneEncoder`](src/perception/sota/LeWmSceneEncoder.hpp)) and action-conditioned rollout engine ([`LeWmLatentModel`](src/perception/sota/LeWmLatentModel.hpp)) with binary weight loading (`--world-model-weights`) and full FMEA fallback.
   - **`hjepa` (opt-in, Zhang et al. Oct 2026 / Zhu et al. Sep 2026):** 2-level hierarchical world model ([`HJepaHierarchy`](src/perception/sota/HJepaHierarchy.hpp)) pairing a `3.0 s` Level-2 macro subgoal planner with a `1.5 s` deterministic CEM action optimizer downstream-guarded by RSS/AEB ([report](docs/v15/stage2_lewm_hjepa_ab_report.md)): improves NAVSIM PDMS (`0.9793 -> 0.9833`), `v15:hardbrake` jerk (`17.42 -> 5.75`, `0` vs `13` AEBs), `night_glare_jaywalk` clearance (`0.18 -> 1.08 m`), and composes with `gaussianformer3d` (`VehAP 0.444 -> 0.496`, `<= 0.20 ms` CPU, `0 B` heap allocs).
 - **8-Camera Calibrated Surround Matrix & HDR Night Lighting:** Concurrent offscreen rendering across 4 camera presets (`half` `320x240`, `full` `640x480`, `cybercab_binned` `1448x938`, `cybercab` `2896x1876`) with `day` / `night_glare` HDR + RCCB mosaic support via [`cam_isp_soil.comp`](shaders/cam_isp_soil.comp).
-- **Interactive HUD & Hardened FSD v15 Reality Window:** Clickable mode/layer/scenario controls, 8-camera live matrix overlays (`Neural`, `RGB`, `Calib`, `SoilHeatmap`, `VoxelReproj`), 2-layer foreground-over-translucent-static EWA Reality View with `R/N/D` gear & `AEB`/`MRM` alerts, `NaN`/degenerate-splat & stale-buffer guards, per-stage GPU profiling, and JSONL tracing.
+- **Interactive HUD & Hardened FSD v15 Reality Window:** Clickable mode/layer/scenario controls, 8-camera live matrix overlays (`Neural`, `RGB`, `Calib`, `SoilHeatmap`, `VoxelReproj`), `U`-toggled 3D Gaussian ellipsoid viewport overlay ([`GaussianOverlayMesh`](src/app/GaussianOverlayMesh.hpp)), 2-layer foreground-over-translucent-static EWA Reality View with `R/N/D` gear, `AEB`/`MRM` alerts & live world-model HUD lines, `NaN`/degenerate-splat & stale-buffer guards, per-stage GPU profiling, and JSONL tracing.
+- **Zero-Allocation Hot Path & 5-Phase FMEA Hardening:** Fused camera-render + Batch-1 command submission (`runCamerasAndFrame`), `HOST_CACHED` SSBO readbacks, compact 2-slot backbone motion history, SIMD-friendly [`RoadGaussianSoA`](src/perception/v15/RoadGaussianSoA.hpp) planner queries, direct `JsonWriter` zero-alloc [`TraceLogger`](src/core/TraceLogger.hpp) serialization, reusable [`GpuProfiler`](src/core/GpuProfiler.hpp) spans, and 5-phase FMEA guards across safety corridors, `night_glare` ISP, CLI/YAML validation, and non-finite telemetry sanitization (`0 B` steady-state hot-path heap delta, IEEE-754 bit-exact trace parity).
 
 ## Project Structure
 ```text
@@ -38,11 +39,11 @@ cybercab_vulkan_sim/
 │   ├── config/                     # YAML config loaders (SimConfig, V15PolicyConfig)
 │   ├── world/                      # Road splines, SAT/IDM/Helbing physics, unknown obstacles, CybercabMesh
 │   ├── sensors/                    # 8-camera Vulkan renderer, HDR/RCCB & Brown-Conrady ISP (CameraRigRenderer)
-│   ├── perception/                 # v14 stages, ByteTrack, ConfidenceCalibrator, SignalClassifier/Filter, v15/
-│   ├── planning/                   # v14 quintic RSS planner & v15/ (StaticVoxelGuard, AutoregSafety, Policy)
-│   ├── app/                        # Interactive SDL2 + Vulkan HUD viewer & bitmap font
+│   ├── perception/                 # v14 stages, ByteTrack, ConfidenceCalibrator, GaussianSpatialFilter, v15/, sota/
+│   ├── planning/                   # v14 quintic RSS planner, SafetyCommon, RssCorridor, v15/, sota/
+│   ├── app/                        # Interactive SDL2 + Vulkan HUD viewer, GaussianOverlayMesh & bitmap font
 │   └── main.cpp                    # Interactive / headless CLI entry point
-└── tests/                          # 217 GoogleTest tests (v14/v15/Stage-1/Stage-2-3/FMEA/SOTA/benchmark)
+└── tests/                          # 242 GoogleTest tests (v14/v15/Stage-1/Stage-2-3/FMEA/perf/Gaussian-placement)
 ```
 
 ## Dependencies (Ubuntu / Debian)
@@ -55,7 +56,7 @@ sudo apt update && sudo apt install -y \
 
 ## Build & Test
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ctest --test-dir build --output-on-failure
 ```
@@ -71,7 +72,7 @@ ctest --test-dir build --output-on-failure
 ./build/cybercab_sim --config config/cybercab_sim.yaml --pipeline v15
 ```
 - **Mouse:** Drag to orbit 3D view, scroll to zoom; click HUD buttons/checkboxes or camera cards directly.
-- **Keys:** `1`–`5` (camera overlays), `V` (3D Twin / FSD Voxel / BEV Tactical), `R` (cycle `320x240` / `640x480` / `1448x938` / `2896x1876`), `Space` (Auto / `WASD` manual drive), `B` (RSS/AEB shield), `Tab` / `C` (select/soil camera), `O/H/F/M/E/K/G/P` (toggle overlays), `F1`–`F6` (Jaywalk, Occluded, HardBrake, SoilFront, Reset, ForceRed).
+- **Keys:** `1`–`5` (camera overlays), `V` (3D Twin / FSD Voxel / BEV Tactical), `R` (cycle `320x240` / `640x480` / `1448x938` / `2896x1876`), `Space` (Auto / `WASD` manual drive), `B` (RSS/AEB shield), `Tab` / `C` (select/soil camera), `O/U/H/F/M/E/K/G/P` (toggle overlays incl. `U` for 3D Gaussians), `F1`–`F6` (Jaywalk, Occluded, HardBrake, SoilFront, Reset, ForceRed).
 
 ### Headless GPU Mode & Tracing
 ```bash
@@ -84,7 +85,7 @@ Options:
 - `--world-model legacy|lewm|hjepa` (overrides `simulation.world_model_mode`)
 - `--world-model-weights <path.bin>` (optional binary weights for `lewm`/`hjepa`; defaults to analytical)
 - `--lighting day|night_glare` (selects daytime or HDR night-glare rendering)
-- `--scenario nominal|jaywalk|occluded|hardbrake|soil_front|siren`
+- `--scenario nominal|jaywalk|occluded|hardbrake|soil_front|soil_mrm|siren|red_light`
 - `--steps N` (control ticks at 36 Hz)
 - `--res half|full|cybercab_binned|cybercab` (`320x240`, `640x480`, `1448x938`, or `2896x1876` per camera; default `half`)
 - `--trace <out.jsonl>` (per-frame telemetry, tracks, perception metrics & GPU stage timings)
@@ -103,4 +104,5 @@ Options:
 - **ByteTrack** (Zhang et al., ECCV 2022 [arXiv:2110.06864](https://arxiv.org/abs/2110.06864)) — Multi-object association & tracking.
 - **Occ3D / SurroundOcc** (Tian et al., NeurIPS 2023 [arXiv:2304.14365](https://arxiv.org/abs/2304.14365); Wei et al., ICCV 2023 [arXiv:2303.09551](https://arxiv.org/abs/2303.09551)) — `0.4 m` / `0.5 m` 3D occupancy voxel benchmarks.
 - **Responsibility-Sensitive Safety (RSS)** (Shalev-Shwartz et al., [arXiv:1708.06374](https://arxiv.org/abs/1708.06374)) — Stopping-distance & corridor safety envelope.
+- **The Art of Writing Efficient Programs** (Fedor Pikus, Packt, 2021) — Cache-friendly SoA layout, memory-hierarchy & allocation-free hot-path optimization.
 - **Agentic Code Reasoning** (Ugare & Chandra, Meta, [arXiv:2603.01896](https://arxiv.org/abs/2603.01896)) — Structured verification methodology.

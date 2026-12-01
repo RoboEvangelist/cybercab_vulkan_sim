@@ -36,6 +36,9 @@ Index of FSD v15 modules and Stage-1 spatial representation reports (`docs/v15/`
 | S1 | Stage 1: Multi-modal GaussianFormer3D (`--spatial-rep legacy\|gaussianformer3d`) | [stage1_gaussianformer3d.md](stage1_gaussianformer3d.md) | `fe61e78` |
 | S1b | Stage 1 A/B evaluation, OBB clamp, YAML voxel presets, Reality Window hardening & 205-test validation | [stage1_gaussianformer3d_ab_report.md](stage1_gaussianformer3d_ab_report.md) | `2d10b85`..`49d7736` |
 | S2 | Stage 2/3: LeWorldModel (SIGReg) & H-JEPA (`--world-model legacy\|lewm\|hjepa`), FMEA & SOTA PDMS | [stage2_lewm_hjepa_ab_report.md](stage2_lewm_hjepa_ab_report.md) | `feature/stage2-lewm-hjepa` |
+| FMEA | 3D Gaussian viewport mesh (`U`) & Phases 1–5 end-to-end FMEA hardening | [test_fmea_phase1_phase2_regressions.cpp](../../tests/test_fmea_phase1_phase2_regressions.cpp), [test_fmea_phase3_phase5_regressions.cpp](../../tests/test_fmea_phase3_phase5_regressions.cpp) | `6919110`..`8181866` |
+| Perf | Hot-path profiling optimizations: `HOST_CACHED` SSBOs, fused Batch-1, `RoadGaussianSoA` & zero-alloc `TraceLogger`/`GpuProfiler` | [test_perf_optimizations_parity.cpp](../../tests/test_perf_optimizations_parity.cpp) | `229ec37`..`bab0898` |
+| Gauss | Camera-housing stereo gating & zero-alloc empty-space Gaussian spatial filters (`242/242` CTest) | [GaussianSpatialFilter.hpp](../../src/perception/GaussianSpatialFilter.hpp), [test_gaussian_empty_space_placement.cpp](../../tests/test_gaussian_empty_space_placement.cpp) | `82dbcb4`..`2c4643c` |
 
 - **FSD v15 Reality Window & Stage-1 Highlights:** [`GaussianWorldModel`](../../src/perception/v15/GaussianWorldModel.cpp) splats foreground semantic primitives ahead of translucent (`<= 0.20` alpha) `Static` background and filters `NaN`/degenerate Gaussians; [`V15HudOverlay`](../../src/app/V15HudOverlay.cpp) adds `R/N/D` gear, `| AEB`/`| MRM` tags, and non-finite sanitization; [`VulkanViewer`](../../src/app/VulkanViewer.cpp) guards stale buffers; validated in [`test_v15_reality_window_validation.cpp`](../../tests/test_v15_reality_window_validation.cpp).
 
@@ -51,4 +54,5 @@ Index of FSD v15 modules and Stage-1 spatial representation reports (`docs/v15/`
 - **ByteTrack** (Zhang et al., ECCV 2022 [arXiv:2110.06864](https://arxiv.org/abs/2110.06864)) — Multi-object association & tracking.
 - **Occ3D / SurroundOcc** (Tian et al., NeurIPS 2023 [arXiv:2304.14365](https://arxiv.org/abs/2304.14365); Wei et al., ICCV 2023 [arXiv:2303.09551](https://arxiv.org/abs/2303.09551)) — `0.4 m` / `0.5 m` 3D semantic occupancy benchmarks.
 - **Responsibility-Sensitive Safety (RSS)** (Shalev-Shwartz et al., [arXiv:1708.06374](https://arxiv.org/abs/1708.06374)) — Stopping-distance & corridor safety envelope.
+- **The Art of Writing Efficient Programs** (Fedor Pikus, Packt, 2021) — Cache-friendly SoA layout & allocation-free hot-path engineering.
 - **Agentic Code Reasoning** (Ugare & Chandra, Meta, [arXiv:2603.01896](https://arxiv.org/abs/2603.01896)) — Structured reasoning & verification methodology.
