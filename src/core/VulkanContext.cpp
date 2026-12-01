@@ -123,6 +123,12 @@ void VulkanContext::cleanup() {
         vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         descriptorPool_ = VK_NULL_HANDLE;
     }
+    if (singleTimeFence_ != VK_NULL_HANDLE) {
+      vkDestroyFence(device_, singleTimeFence_, nullptr);
+      singleTimeFence_ = VK_NULL_HANDLE;
+    }
+    singleTimeCmd_ = VK_NULL_HANDLE;
+    singleTimeInUse_ = false;
     if (commandPool_ != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device_, commandPool_, nullptr);
         commandPool_ = VK_NULL_HANDLE;
@@ -313,6 +319,18 @@ void VulkanContext::createCommandAndDescriptorPools() {
     dpci.poolSizeCount = static_cast<uint32_t>(sizes.size());
     dpci.pPoolSizes = sizes.data();
     VK_CHECK(vkCreateDescriptorPool(device_, &dpci, nullptr, &descriptorPool_));
+
+  VkCommandBufferAllocateInfo cbai{};
+  cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cbai.commandPool = commandPool_;
+  cbai.commandBufferCount = 1;
+  VK_CHECK(vkAllocateCommandBuffers(device_, &cbai, &singleTimeCmd_));
+
+  VkFenceCreateInfo fci{};
+  fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  VK_CHECK(vkCreateFence(device_, &fci, nullptr, &singleTimeFence_));
+  singleTimeInUse_ = false;
 }
 
 bool VulkanContext::tryFindMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties, uint32_t& outIndex) const {
@@ -347,31 +365,46 @@ VkFormat VulkanContext::findDepthFormat() const {
 }
 
 VkCommandBuffer VulkanContext::beginSingleTimeCommands() const {
-    VkCommandBufferAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandPool = commandPool_;
-    ai.commandBufferCount = 1;
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VK_CHECK(vkAllocateCommandBuffers(device_, &ai, &cmd));
+  if (!singleTimeInUse_ && singleTimeCmd_ != VK_NULL_HANDLE &&
+      singleTimeFence_ != VK_NULL_HANDLE) {
+    VK_CHECK(vkResetCommandBuffer(singleTimeCmd_, 0));
+    VK_CHECK(vkBeginCommandBuffer(singleTimeCmd_, &bi));
+    singleTimeInUse_ = true;
+    return singleTimeCmd_;
+  }
 
-    VkCommandBufferBeginInfo bi{};
-    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
-    return cmd;
+  VkCommandBufferAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandPool = commandPool_;
+  ai.commandBufferCount = 1;
+
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VK_CHECK(vkAllocateCommandBuffers(device_, &ai, &cmd));
+  VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+  return cmd;
 }
 
 void VulkanContext::endSingleTimeCommands(VkCommandBuffer cmd) const {
-    VK_CHECK(vkEndCommandBuffer(cmd));
-    VkSubmitInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    VK_CHECK(vkQueueSubmit(graphicsQueue_, 1, &si, VK_NULL_HANDLE));
-    VK_CHECK(vkQueueWaitIdle(graphicsQueue_));
-    vkFreeCommandBuffers(device_, commandPool_, 1, &cmd);
+  VK_CHECK(vkEndCommandBuffer(cmd));
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  if (cmd == singleTimeCmd_ && singleTimeFence_ != VK_NULL_HANDLE) {
+    VK_CHECK(vkResetFences(device_, 1, &singleTimeFence_));
+    VK_CHECK(vkQueueSubmit(graphicsQueue_, 1, &si, singleTimeFence_));
+    VK_CHECK(vkWaitForFences(device_, 1, &singleTimeFence_, VK_TRUE, UINT64_MAX));
+    singleTimeInUse_ = false;
+    return;
+  }
+  VK_CHECK(vkQueueSubmit(graphicsQueue_, 1, &si, VK_NULL_HANDLE));
+  VK_CHECK(vkQueueWaitIdle(graphicsQueue_));
+  vkFreeCommandBuffers(device_, commandPool_, 1, &cmd);
 }
 
 } // namespace cybercab

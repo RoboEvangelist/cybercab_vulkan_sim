@@ -88,6 +88,15 @@ void VulkanBuffer::createPreferred(const VulkanContext& ctx, VkDeviceSize size,
     VK_CHECK(vkBindBufferMemory(ctx_->device(), buffer_, memory_, 0));
 }
 
+void VulkanBuffer::createHostReadback(const VulkanContext& ctx, VkDeviceSize size,
+                                      VkBufferUsageFlags usage) {
+  createPreferred(
+    ctx, size, usage,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  map();
+}
+
 void VulkanBuffer::destroy() {
     if (ctx_ && ctx_->device() != VK_NULL_HANDLE) {
         if (mapped_) {

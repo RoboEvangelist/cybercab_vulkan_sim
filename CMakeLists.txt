@@ -5,6 +5,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag("-march=native" CYBERCAB_HAS_MARCH_NATIVE)
+check_cxx_compiler_flag("-ffp-contract=off" CYBERCAB_HAS_FP_CONTRACT_OFF)
+
 find_package(Vulkan REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
@@ -54,6 +62,13 @@ set(CYBERCAB_COMMON_DEFS
 )
 
 set(CYBERCAB_WARN_FLAGS -Wall -Wextra -Wpedantic)
+set(CYBERCAB_OPT_FLAGS $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
+if(CYBERCAB_HAS_MARCH_NATIVE)
+  list(APPEND CYBERCAB_OPT_FLAGS $<$<CONFIG:Release,RelWithDebInfo>:-march=native>)
+endif()
+if(CYBERCAB_HAS_FP_CONTRACT_OFF)
+  list(APPEND CYBERCAB_OPT_FLAGS $<$<CONFIG:Release,RelWithDebInfo>:-ffp-contract=off>)
+endif()
 
 # Shared modular libraries
 add_library(cybercab_core SHARED
@@ -75,7 +90,7 @@ target_include_directories(cybercab_core PUBLIC
     ${EIGEN3_INCLUDE_DIR}
 )
 target_compile_definitions(cybercab_core PUBLIC ${CYBERCAB_COMMON_DEFS})
-target_compile_options(cybercab_core PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_core PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 target_link_libraries(cybercab_core PUBLIC
     Vulkan::Vulkan
     ${SDL2_LIBRARIES}
@@ -89,7 +104,7 @@ add_library(cybercab_world SHARED
     src/world/WorldEngine.cpp
 )
 target_link_libraries(cybercab_world PUBLIC cybercab_core)
-target_compile_options(cybercab_world PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_world PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 
 add_library(cybercab_perception SHARED
     src/sensors/CameraRigRenderer.cpp
@@ -125,7 +140,7 @@ add_library(cybercab_perception SHARED
 )
 add_dependencies(cybercab_perception compile_shaders)
 target_link_libraries(cybercab_perception PUBLIC cybercab_world)
-target_compile_options(cybercab_perception PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_perception PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 
 add_library(cybercab_planning SHARED
     src/app/GaussianOverlayMesh.cpp
@@ -136,7 +151,7 @@ add_library(cybercab_planning SHARED
     src/planning/v15/AutoregressivePolicy.cpp
 )
 target_link_libraries(cybercab_planning PUBLIC cybercab_perception)
-target_compile_options(cybercab_planning PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_planning PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 
 # Main executable
 add_executable(cybercab_sim
@@ -145,7 +160,7 @@ add_executable(cybercab_sim
 )
 add_dependencies(cybercab_sim compile_shaders)
 target_link_libraries(cybercab_sim PRIVATE cybercab_planning)
-target_compile_options(cybercab_sim PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_sim PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 
 # GoogleTest + CTest Suite
 enable_testing()
@@ -222,7 +237,7 @@ target_link_libraries(cybercab_tests PRIVATE
     GTest::Main
     pthread
 )
-target_compile_options(cybercab_tests PRIVATE ${CYBERCAB_WARN_FLAGS})
+target_compile_options(cybercab_tests PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
 
 include(GoogleTest)
 gtest_discover_tests(cybercab_tests)

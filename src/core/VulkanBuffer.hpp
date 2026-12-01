@@ -22,6 +22,8 @@ public:
                          VkBufferUsageFlags usage,
                          VkMemoryPropertyFlags preferredMemProps,
                          VkMemoryPropertyFlags fallbackMemProps);
+    void createHostReadback(const VulkanContext& ctx, VkDeviceSize size,
+                            VkBufferUsageFlags usage);
     void destroy();
 
     void upload(const void* data, VkDeviceSize bytes, VkDeviceSize offset = 0);

@@ -56,6 +56,9 @@ private:
     uint32_t graphicsQueueFamily_ = 0;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+    mutable VkCommandBuffer singleTimeCmd_ = VK_NULL_HANDLE;
+    mutable VkFence singleTimeFence_ = VK_NULL_HANDLE;
+    mutable bool singleTimeInUse_ = false;
     VkPhysicalDeviceProperties deviceProps_{};
     bool validationEnabled_ = false;
     bool initialized_ = false;
