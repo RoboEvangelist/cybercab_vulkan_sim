@@ -1,15 +1,161 @@
 #include "core/TraceLogger.hpp"
 #include "planning/SafetyCommon.hpp"
-#include <json/json.h>
 #include <cmath>
+#include <json/json.h>
+#include <cstdio>
+#include <string_view>
 
 namespace cybercab {
 namespace {
 
-float finiteOrZero(float v) { return std::isfinite(v) ? v : 0.0f; }
-double finiteOrZeroD(double v) { return std::isfinite(v) ? v : 0.0; }
+float finiteOrZero(float v) {
+  return (std::isfinite(v) && v != 0.0f) ? v : 0.0f;
+}
+
+double finiteOrZeroD(double v) {
+  return (std::isfinite(v) && v != 0.0) ? v : 0.0;
+}
+
+class JsonWriter {
+public:
+  explicit JsonWriter(std::string& out) : out_(out) {
+    out_.clear();
+    out_.push_back('{');
+  }
+
+  void finish() { out_.push_back('}'); }
+
+  void beginObject(std::string_view key) {
+    commaIfNeeded();
+    appendKey(key);
+    out_.push_back('{');
+    needComma_ = false;
+  }
+
+  void endObject() {
+    out_.push_back('}');
+    needComma_ = true;
+  }
+
+  void beginArray(std::string_view key) {
+    commaIfNeeded();
+    appendKey(key);
+    out_.push_back('[');
+    needComma_ = false;
+  }
+
+  void endArray() {
+    out_.push_back(']');
+    needComma_ = true;
+  }
+
+  void beginElemObject() {
+    commaIfNeeded();
+    out_.push_back('{');
+    needComma_ = false;
+  }
+
+  void fieldInt(std::string_view key, int val) {
+    commaIfNeeded();
+    appendKey(key);
+    appendFmt("%d", val);
+    needComma_ = true;
+  }
+
+  void fieldUInt(std::string_view key, uint32_t val) {
+    commaIfNeeded();
+    appendKey(key);
+    appendFmt("%u", val);
+    needComma_ = true;
+  }
+
+  void fieldBool(std::string_view key, bool val) {
+    commaIfNeeded();
+    appendKey(key);
+    out_.append(val ? "true" : "false");
+    needComma_ = true;
+  }
+
+  void fieldFloat(std::string_view key, float val) {
+    commaIfNeeded();
+    appendKey(key);
+    appendFmt("%.9g", static_cast<double>(finiteOrZero(val)));
+    needComma_ = true;
+  }
+
+  void fieldDouble(std::string_view key, double val) {
+    commaIfNeeded();
+    appendKey(key);
+    appendFmt("%.15g", finiteOrZeroD(val));
+    needComma_ = true;
+  }
+
+  void fieldStr(std::string_view key, std::string_view val) {
+    commaIfNeeded();
+    appendKey(key);
+    appendEscapedString(val);
+    needComma_ = true;
+  }
+
+  void rawJsonField(std::string_view key, const Json::Value& v) {
+    commaIfNeeded();
+    appendKey(key);
+    Json::StreamWriterBuilder wb;
+    wb["indentation"] = "";
+    out_.append(Json::writeString(wb, v));
+    needComma_ = true;
+  }
+
+private:
+  void commaIfNeeded() {
+    if (needComma_) out_.push_back(',');
+  }
+
+  void appendKey(std::string_view key) {
+    appendEscapedString(key);
+    out_.push_back(':');
+  }
+
+  template <typename T>
+  void appendFmt(const char* fmt, T val) {
+    char buf[48];
+    const int n = std::snprintf(buf, sizeof(buf), fmt, val);
+    if (n > 0) {
+      out_.append(buf, static_cast<size_t>(std::min<int>(n, sizeof(buf) - 1)));
+    }
+  }
+
+  void appendEscapedString(std::string_view sv) {
+    out_.push_back('"');
+    for (unsigned char ch : sv) {
+      switch (ch) {
+        case '"': out_.append("\\\""); break;
+        case '\\': out_.append("\\\\"); break;
+        case '\b': out_.append("\\b"); break;
+        case '\f': out_.append("\\f"); break;
+        case '\n': out_.append("\\n"); break;
+        case '\r': out_.append("\\r"); break;
+        case '\t': out_.append("\\t"); break;
+        default:
+          if (ch < 0x20u) {
+            char ubuf[7];
+            std::snprintf(ubuf, sizeof(ubuf), "\\u%04x", static_cast<unsigned>(ch));
+            out_.append(ubuf, 6u);
+          } else {
+            out_.push_back(static_cast<char>(ch));
+          }
+          break;
+      }
+    }
+    out_.push_back('"');
+  }
+
+  std::string& out_;
+  bool needComma_ = false;
+};
 
 } // namespace
+
 
 TraceLogger::~TraceLogger() {
     close();
@@ -35,6 +181,17 @@ void TraceLogger::logFrame(int stepIdx, float simTimeSec,
                            const ContactEvent& contact) {
     if (!file_.is_open()) return;
     file_ << formatFrameJson(stepIdx, simTimeSec, cfg, ego, cmd, perc, contact) << "\n";
+}
+
+
+void TraceLogger::formatFrameJsonTo(std::string& out,
+                                    int stepIdx, float simTimeSec,
+                                    const SimConfig& cfg,
+                                    const EgoState& ego,
+                                    const PlannerCommand& cmd,
+                                    const PerceptionFrameOutput& perc,
+                                    const ContactEvent& contact) {
+  out = formatFrameJson(stepIdx, simTimeSec, cfg, ego, cmd, perc, contact);
 }
 
 std::string TraceLogger::formatFrameJson(int stepIdx, float simTimeSec,

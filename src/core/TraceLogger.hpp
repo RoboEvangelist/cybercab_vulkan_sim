@@ -22,6 +22,14 @@ public:
                   const PerceptionFrameOutput& perc,
                   const ContactEvent& contact);
 
+    static void formatFrameJsonTo(std::string& out,
+                                  int stepIdx, float simTimeSec,
+                                  const SimConfig& cfg,
+                                  const EgoState& ego,
+                                  const PlannerCommand& cmd,
+                                  const PerceptionFrameOutput& perc,
+                                  const ContactEvent& contact);
+
     static std::string formatFrameJson(int stepIdx, float simTimeSec,
                                        const SimConfig& cfg,
                                        const EgoState& ego,
@@ -33,6 +41,7 @@ public:
 
 private:
     std::ofstream file_;
+    std::string lineScratch_;
 };
 
 } // namespace cybercab
