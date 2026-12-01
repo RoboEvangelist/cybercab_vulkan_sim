@@ -48,14 +48,15 @@ void StaticSpatialMemory::init(const VulkanContext& ctx, const SimConfig& cfg,
     const VkBufferUsageFlags copyBuf = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const VkDeviceSize memBytes = static_cast<VkDeviceSize>(nx_) * ny_ * sizeof(StaticCellGpu);
-    prevMem_.create(ctx, memBytes, copyBuf, mem);
-    warpedMem_.create(ctx, memBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
-    currMem_.create(ctx, memBytes, copyBuf, mem);
+    prevMem_.create(ctx, memBytes, copyBuf, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    warpedMem_.create(ctx, memBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    currMem_.createHostReadback(ctx, memBytes, copyBuf);
     viewsSSBO_.create(ctx, static_cast<VkDeviceSize>(VirtualCameraRectifier::kNumViews) * sizeof(VirtViewCamGpu),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
     tracksSSBO_.create(ctx, static_cast<VkDeviceSize>(std::max(1, cfg.btMaxTracks)) * sizeof(TrackPriorGpu),
                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
-    statsSSBO_.create(ctx, 4 * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
+    statsSSBO_.createHostReadback(ctx, 4 * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     const VkDescriptorBufferInfo infos[7] = {
         prevMem_.descriptorInfo(), warpedMem_.descriptorInfo(), currMem_.descriptorInfo(),

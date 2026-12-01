@@ -39,12 +39,10 @@ void SoilDetector::init(const VulkanContext& ctx, const SimConfig& cfg, const Vu
                      sizeof(SoilPushConstants));
 
     const VkDeviceSize patchBytes = static_cast<VkDeviceSize>(8 * patchCols_ * patchRows_) * 4 * sizeof(float);
-    patchSSBO_.create(*ctx_, patchBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    patchSSBO_.createHostReadback(*ctx_, patchBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     patchReadbackScratch_.resize(static_cast<size_t>(8 * patchCols_ * patchRows_));
 
-    camSummarySSBO_.create(*ctx_, 8 * 4 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    camSummarySSBO_.createHostReadback(*ctx_, 8 * 4 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     descSet_ = pipeline_.allocateDescriptorSet();
     updateCameraTensorBinding(camTensorSSBO);
@@ -90,24 +88,37 @@ void SoilDetector::recordDispatch(VkCommandBuffer cmd, const SimConfig& cfg, int
 void SoilDetector::readbackResults(std::array<SoilCameraSummary, 8>& outCameras,
                                    std::vector<SoilPatchStats>& outPatches,
                                    float& outForwardSigma) const {
-    std::array<Vec4, 8> rawCam{};
+  const Vec4* camPtr = nullptr;
+  std::array<Vec4, 8> rawCam{};
+  if (camSummarySSBO_.isHostCached() && camSummarySSBO_.mappedData()) {
+    camSummarySSBO_.invalidateCache();
+    camPtr = static_cast<const Vec4*>(camSummarySSBO_.mappedData());
+  } else {
     camSummarySSBO_.download(rawCam.data(), sizeof(rawCam));
-    for (int c = 0; c < 8; ++c) {
-        outCameras[c].camIndex = c;
-        outCameras[c].meanSoilProb = rawCam[c].x;
-        outCameras[c].tokenWeight = rawCam[c].y;
-        outCameras[c].meanEpistemicVar = rawCam[c].z;
-        outCameras[c].meanEdge = rawCam[c].w;
-    }
+    camPtr = rawCam.data();
+  }
+  for (int c = 0; c < 8; ++c) {
+    outCameras[c].camIndex = c;
+    outCameras[c].meanSoilProb = camPtr[c].x;
+    outCameras[c].tokenWeight = camPtr[c].y;
+    outCameras[c].meanEpistemicVar = camPtr[c].z;
+    outCameras[c].meanEdge = camPtr[c].w;
+  }
 
-    const size_t totalPatches = static_cast<size_t>(8 * patchCols_ * patchRows_);
+  const size_t totalPatches = static_cast<size_t>(8 * patchCols_ * patchRows_);
+  const Vec4* patchPtr = nullptr;
+  if (patchSSBO_.isHostCached() && patchSSBO_.mappedData()) {
+    patchSSBO_.invalidateCache();
+    patchPtr = static_cast<const Vec4*>(patchSSBO_.mappedData());
+  } else {
     patchReadbackScratch_.resize(totalPatches);
     patchSSBO_.downloadVector(patchReadbackScratch_);
-    outPatches.resize(totalPatches);
-    for (size_t i = 0; i < totalPatches; ++i) {
-        outPatches[i] = {patchReadbackScratch_[i].x, patchReadbackScratch_[i].y,
-                         patchReadbackScratch_[i].z, patchReadbackScratch_[i].w};
-    }
+    patchPtr = patchReadbackScratch_.data();
+  }
+  outPatches.resize(totalPatches);
+  for (size_t i = 0; i < totalPatches; ++i) {
+    outPatches[i] = {patchPtr[i].x, patchPtr[i].y, patchPtr[i].z, patchPtr[i].w};
+  }
 
     // Forward epistemic uncertainty across Front Main (0), Front Narrow (1), Front Wide (2)
     float varSum = 0.0f;

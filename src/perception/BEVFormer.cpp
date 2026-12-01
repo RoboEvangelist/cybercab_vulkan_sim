@@ -95,8 +95,7 @@ void BEVFormer::init(const VulkanContext& ctx, const SimConfig& cfg,
     warpedBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     warpedBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     currBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    currBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    currBevMetaSSBO_.createHostReadback(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     pillarHeightSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     metaReadbackScratch_.resize(static_cast<size_t>(nx_ * ny_));
 
@@ -227,21 +226,30 @@ void BEVFormer::copyCurrToPrev(VkCommandBuffer cmd) const {
 }
 
 BevSummary BEVFormer::readbackSummary() const {
-    metaReadbackScratch_.resize(static_cast<size_t>(nx_ * ny_));
+  const size_t total = static_cast<size_t>(nx_ * ny_);
+  const Vec4* metaPtr = nullptr;
+  if (currBevMetaSSBO_.isHostCached() && currBevMetaSSBO_.mappedData()) {
+    currBevMetaSSBO_.invalidateCache();
+    metaPtr = static_cast<const Vec4*>(currBevMetaSSBO_.mappedData());
+  } else {
+    metaReadbackScratch_.resize(total);
     currBevMetaSSBO_.downloadVector(metaReadbackScratch_);
-    double sumObs = 0.0;
-    double sumVar = 0.0;
-    int obsCnt = 0;
-    for (const auto& m : metaReadbackScratch_) {
-        sumObs += m.x;
-        sumVar += m.y;
-        if (m.x > 0.25f) obsCnt++;
-    }
-    BevSummary out;
-    out.meanObservability = static_cast<float>(sumObs / std::max<size_t>(1, metaReadbackScratch_.size()));
-    out.meanEpistemicVar = static_cast<float>(sumVar / std::max<size_t>(1, metaReadbackScratch_.size()));
-    out.observedCells = obsCnt;
-    return out;
+    metaPtr = metaReadbackScratch_.data();
+  }
+  double sumObs = 0.0;
+  double sumVar = 0.0;
+  int obsCnt = 0;
+  for (size_t i = 0; i < total; ++i) {
+    const auto& m = metaPtr[i];
+    sumObs += m.x;
+    sumVar += m.y;
+    if (m.x > 0.25f) obsCnt++;
+  }
+  BevSummary out;
+  out.meanObservability = static_cast<float>(sumObs / std::max<size_t>(1, total));
+  out.meanEpistemicVar = static_cast<float>(sumVar / std::max<size_t>(1, total));
+  out.observedCells = obsCnt;
+  return out;
 }
 
 } // namespace cybercab

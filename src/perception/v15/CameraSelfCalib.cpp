@@ -42,8 +42,8 @@ void CameraSelfCalib::rebind(const VulkanBuffer& bandsSSBO, int camW, int camH) 
     tilesY_ = (static_cast<uint32_t>(camH) + tilePx_ - 1) / tilePx_;
     const size_t nTiles = static_cast<size_t>(numCams_) * tilesX_ * tilesY_;
     tilesSSBO_.destroy();
-    tilesSSBO_.create(*ctx_, nTiles * sizeof(TileGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    tilesSSBO_.createHostReadback(*ctx_, nTiles * sizeof(TileGpu),
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     tilesScratch_.resize(nTiles);
     obsScratch_.reserve(nTiles);
     ws_.reserve(numCams_, nTiles);
@@ -85,15 +85,25 @@ void CameraSelfCalib::recordDispatch(VkCommandBuffer cmd) const {
 }
 
 CalibEstimate CameraSelfCalib::solveAndUpdate(const SimConfig& cfg) {
-    if (!ctx_ || tilesScratch_.empty()) return state_;
+  if (!ctx_ || tilesScratch_.empty()) return state_;
+  const size_t nTiles = tilesScratch_.size();
+  const TileGpu* tilesPtr = nullptr;
+  if (tilesSSBO_.isHostCached() && tilesSSBO_.mappedData()) {
+    tilesSSBO_.invalidateCache();
+    tilesPtr = static_cast<const TileGpu*>(tilesSSBO_.mappedData());
+  } else {
     tilesSSBO_.downloadVector(tilesScratch_);
-    obsScratch_.clear();
-    for (const auto& t : tilesScratch_) {
-        if (t.gradMag.z >= kMinTileMag && t.gradMag.w >= kMinTileCoher) {
-            obsScratch_.push_back({static_cast<int>(t.centroidCam.z + 0.5f), t.centroidCam.x, t.centroidCam.y,
-                                   t.gradMag.x, t.gradMag.y, t.gradMag.z, t.gradMag.w});
-        }
+    tilesPtr = tilesScratch_.data();
+  }
+  obsScratch_.clear();
+  for (size_t i = 0; i < nTiles; ++i) {
+    const auto& t = tilesPtr[i];
+    if (t.gradMag.z >= kMinTileMag && t.gradMag.w >= kMinTileCoher) {
+      obsScratch_.push_back({static_cast<int>(t.centroidCam.z + 0.5f),
+                             t.centroidCam.x, t.centroidCam.y, t.gradMag.x,
+                             t.gradMag.y, t.gradMag.z, t.gradMag.w});
     }
+  }
     // Chain planes only: noisy per-tile fallback planes would dominate a multi-frame window.
     calib::extractEdgeNormals(cfg, w_, h_, obsScratch_, state_.pitchRad, state_.rollRad, ws_, frameEqScratch_, false);
     const size_t wanted = std::min(frameEqScratch_.size(), kMaxEqRingCap);

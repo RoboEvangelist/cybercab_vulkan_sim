@@ -32,11 +32,9 @@ void WorldModel::init(const VulkanContext& ctx, const SimConfig& cfg, const Vulk
                  },
                  sizeof(WorldModelPC));
 
-    ghostCounterSSBO_.create(*ctx_, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    worldGhostsSSBO_.create(*ctx_, static_cast<VkDeviceSize>(kMaxGhosts) * sizeof(WorldGhost),
-                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    ghostCounterSSBO_.createHostReadback(*ctx_, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    worldGhostsSSBO_.createHostReadback(*ctx_, static_cast<VkDeviceSize>(kMaxGhosts) * sizeof(WorldGhost),
+                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
     set_ = pipe_.allocateDescriptorSet();
     VkDescriptorBufferInfo b0 = trackPriorsSSBO.descriptorInfo();
