@@ -245,8 +245,9 @@ int main(int argc, char** argv) {
             for (int step = 0; step < args.steps; ++step) {
                 clock.stepFrame(dtControl, dtControl, dtControl * 2.0f,
                     [&](float simTime, float percDt) {
-                        rig.renderAllCameras(world, cfg, simTime, &profiler);
-                        perception.runFrame(ctx, rig, world, percDt, cfg.occEnableShadows, percOut, &profiler);
+                        perception.runCamerasAndFrame(
+                          ctx, rig, world, simTime, percDt, cfg.occEnableShadows,
+                          percOut, &profiler);
                     },
                     [&](int tickIdx, float simTime, float tickDt) {
                         planner.plan(world, percOut, planCmd);
@@ -314,8 +315,9 @@ int main(int argc, char** argv) {
 
             clock.stepFrame(rawDt, dtControl, 0.05f,
                 [&](float simTime, float percDt) {
-                    rig.renderAllCameras(world, cfg, simTime, &profiler);
-                    perception.runFrame(ctx, rig, world, percDt, toggles.showShadows, percOut, &profiler);
+                    perception.runCamerasAndFrame(
+                      ctx, rig, world, simTime, percDt, toggles.showShadows,
+                      percOut, &profiler);
                 },
                 [&](int tickIdx, float simTime, float tickDt) {
                     planner.plan(world, percOut, planCmd);

@@ -126,21 +126,14 @@ void PerceptionPipeline::recordBatch1Gpu(VkCommandBuffer cmd,
   }
 }
 
-void PerceptionPipeline::runFrame(const VulkanContext& ctx,
-                                  const CameraRigRenderer& rig,
-                                  const WorldEngine& world,
-                                  float dt,
-                                  bool enableShadows,
-                                  PerceptionFrameOutput& out,
-                                  GpuProfiler* profiler) {
+void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
+                                                    const CameraRigRenderer& rig,
+                                                    const WorldEngine& world,
+                                                    float dt,
+                                                    bool enableShadows,
+                                                    PerceptionFrameOutput& out,
+                                                    GpuProfiler* profiler) {
     const EgoState& ego = world.ego();
-    detr_.updateHorizonFromRig(rig);
-    prepareFrameCpu(world, dt, out);
-    {
-        VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
-        recordBatch1Gpu(cmd, rig, dt, profiler);
-        ctx.endSingleTimeCommands(cmd);
-    }
     if (v15_) {
         v15_->finishBatch1Cpu();
     }
@@ -224,6 +217,42 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
         sumMs += kv.second;
     }
     out.eval.totalPipelineMs = sumMs;
+}
+
+void PerceptionPipeline::runCamerasAndFrame(const VulkanContext& ctx,
+                                            CameraRigRenderer& rig,
+                                            const WorldEngine& world,
+                                            float simTime,
+                                            float dt,
+                                            bool enableShadows,
+                                            PerceptionFrameOutput& out,
+                                            GpuProfiler* profiler) {
+  prepareFrameCpu(world, dt, out);
+  {
+    VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
+    rig.recordRenderAllCameras(cmd, world, cfg_, simTime, profiler);
+    detr_.updateHorizonFromRig(rig);
+    recordBatch1Gpu(cmd, rig, dt, profiler);
+    ctx.endSingleTimeCommands(cmd);
+  }
+  finishBatch1AndRunBatch2(ctx, rig, world, dt, enableShadows, out, profiler);
+}
+
+void PerceptionPipeline::runFrame(const VulkanContext& ctx,
+                                  const CameraRigRenderer& rig,
+                                  const WorldEngine& world,
+                                  float dt,
+                                  bool enableShadows,
+                                  PerceptionFrameOutput& out,
+                                  GpuProfiler* profiler) {
+  detr_.updateHorizonFromRig(rig);
+  prepareFrameCpu(world, dt, out);
+  {
+    VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
+    recordBatch1Gpu(cmd, rig, dt, profiler);
+    ctx.endSingleTimeCommands(cmd);
+  }
+  finishBatch1AndRunBatch2(ctx, rig, world, dt, enableShadows, out, profiler);
 }
 
 PerceptionFrameOutput PerceptionPipeline::runFrame(const VulkanContext& ctx,

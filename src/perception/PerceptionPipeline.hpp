@@ -30,6 +30,16 @@ public:
     void reset();
     void destroy();
 
+    // Fuses camera rendering+ISP with Batch 1 perception in one command submit.
+    void runCamerasAndFrame(const VulkanContext& ctx,
+                            CameraRigRenderer& rig,
+                            const WorldEngine& world,
+                            float simTime,
+                            float dt,
+                            bool enableShadows,
+                            PerceptionFrameOutput& out,
+                            GpuProfiler* profiler = nullptr);
+
     // Hot-path zero-allocation overload writing into caller-owned PerceptionFrameOutput
     void runFrame(const VulkanContext& ctx,
                   const CameraRigRenderer& rig,
@@ -79,6 +89,11 @@ private:
                          PerceptionFrameOutput& out);
     void recordBatch1Gpu(VkCommandBuffer cmd, const CameraRigRenderer& rig,
                          float dt, GpuProfiler* profiler);
+    void finishBatch1AndRunBatch2(const VulkanContext& ctx,
+                                  const CameraRigRenderer& rig,
+                                  const WorldEngine& world, float dt,
+                                  bool enableShadows, PerceptionFrameOutput& out,
+                                  GpuProfiler* profiler);
 
     EvalMetrics evaluateAgainstGroundTruth(const WorldEngine& world, const PerceptionFrameOutput& out) const;
 };
