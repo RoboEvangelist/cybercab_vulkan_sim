@@ -128,6 +128,7 @@ add_library(cybercab_perception SHARED
     src/perception/v15/PatchTokenizer.cpp
     src/perception/v15/StaticSpatialMemory.cpp
     src/perception/v15/GaussianWorldModel.cpp
+    src/perception/v15/RoadGaussianSoA.cpp
     src/perception/v15/LatentPredictor.cpp
     src/perception/sota/VoxelToGaussianInit.cpp
     src/perception/sota/DeformableAttention3D.cpp
