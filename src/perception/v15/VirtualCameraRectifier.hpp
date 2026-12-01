@@ -56,6 +56,10 @@ public:
     void destroy();
 
     // Pure CPU helper building canonical + dual-branch view specs for testing & GPU upload.
+    static void populateViewSpecs(
+      const SimConfig& cfg, int srcW, int srcH, const Mat4& vehicleCalibMatrix,
+      std::array<VirtualViewSpec, kNumViews>& ioViews,
+      std::array<VirtViewSpecGpu, kNumViews>* outGpu = nullptr);
     static std::array<VirtualViewSpec, kNumViews> buildViewSpecs(
         const SimConfig& cfg, int srcW, int srcH, const Mat4& vehicleCalibMatrix,
         std::array<VirtViewSpecGpu, kNumViews>* outGpu = nullptr);
@@ -75,6 +79,8 @@ private:
     VulkanBuffer specsSSBO_, virtLinear_, virtBands_;
     std::array<VirtualViewSpec, kNumViews> views_{};
     std::array<VirtViewSpecGpu, kNumViews> gpuSpecs_{};
+    std::array<VirtViewSpecGpu, kNumViews> uploadedGpuSpecs_{};
+    bool hasUploadedSpecs_ = false;
 };
 
 } // namespace cybercab::v15
