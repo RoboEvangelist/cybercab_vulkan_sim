@@ -10,6 +10,8 @@
 
 namespace cybercab {
 
+using StageTimingMap = std::map<std::string, double, std::less<>>;
+
 class GpuProfiler {
 public:
   GpuProfiler() = default;
@@ -25,7 +27,8 @@ public:
                 VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
   // Call after queue completion / fence wait to read GPU durations in milliseconds.
-  std::map<std::string, double> resolveTimingsMs();
+  void resolveTimingsMs(StageTimingMap& ioTimings);
+  StageTimingMap resolveTimingsMs();
 
 private:
   const VulkanContext* ctx_ = nullptr;

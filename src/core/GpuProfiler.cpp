@@ -68,10 +68,10 @@ void GpuProfiler::endStage(VkCommandBuffer cmd, std::string_view name,
   }
 }
 
-std::map<std::string, double> GpuProfiler::resolveTimingsMs() {
-  std::map<std::string, double> out;
+void GpuProfiler::resolveTimingsMs(StageTimingMap& ioTimings) {
   if (queryPool_ == VK_NULL_HANDLE || nextQuery_ == 0) {
-    return out;
+    ioTimings.clear();
+    return;
   }
   if (rawScratch_.size() < nextQuery_) {
     rawScratch_.resize(nextQuery_, 0u);
@@ -81,18 +81,42 @@ std::map<std::string, double> GpuProfiler::resolveTimingsMs() {
     static_cast<size_t>(nextQuery_) * sizeof(uint64_t), rawScratch_.data(),
     sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
   if (res != VK_SUCCESS) {
-    return out;
+    ioTimings.clear();
+    return;
   }
 
+  // Mark existing entries so active stage names reuse existing map nodes (0 allocs)
+  // while inactive stages from prior modes (e.g. v15 -> v14) are pruned cleanly.
+  for (auto& kv : ioTimings) {
+    kv.second = -1.0;
+  }
   const double nsPerTick = static_cast<double>(ctx_->timestampPeriodNs());
   for (const auto& s : spans_) {
     if (s.closed && rawScratch_[s.endIdx] >= rawScratch_[s.startIdx]) {
       const double ms =
         static_cast<double>(rawScratch_[s.endIdx] - rawScratch_[s.startIdx]) *
         nsPerTick * 1e-6;
-      out[std::string(s.name, s.nameLen)] += ms;
+      const std::string_view keySv(s.name, s.nameLen);
+      auto it = ioTimings.find(keySv);
+      if (it != ioTimings.end()) {
+        it->second = (it->second < 0.0) ? ms : (it->second + ms);
+      } else {
+        ioTimings.emplace(std::string(keySv), ms);
+      }
     }
   }
+  for (auto it = ioTimings.begin(); it != ioTimings.end();) {
+    if (it->second < 0.0) {
+      it = ioTimings.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+StageTimingMap GpuProfiler::resolveTimingsMs() {
+  StageTimingMap out;
+  resolveTimingsMs(out);
   return out;
 }
 

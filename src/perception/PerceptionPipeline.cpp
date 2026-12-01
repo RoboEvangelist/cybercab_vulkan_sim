@@ -199,7 +199,9 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
     }
 
     if (profiler) {
-        out.gpuStageMs = profiler->resolveTimingsMs();
+        profiler->resolveTimingsMs(out.gpuStageMs);
+    } else {
+        out.gpuStageMs.clear();
     }
     out.eval = evaluateAgainstGroundTruth(world, out);
     double sumMs = 0.0;

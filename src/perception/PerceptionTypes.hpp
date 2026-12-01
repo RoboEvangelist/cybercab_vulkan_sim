@@ -4,10 +4,14 @@
 #include "world/WorldTypes.hpp"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace cybercab {
+
+using StageTimingMap = std::map<std::string, double, std::less<>>;
 
 struct SoilPatchStats {
     float soilProb = 0.0f;
@@ -194,13 +198,24 @@ struct PerceptionFrameOutput {
     std::vector<ActiveVoxel> shadowVoxels;
     std::vector<WorldGhost> worldGhosts;
 
-    std::map<std::string, double> gpuStageMs;
+    StageTimingMap gpuStageMs;
     EvalMetrics eval{};
     V15PerceptionSummary v15{};
     GaussianFormer3DSummary gaussianFormer3D{};
     WorldModelSotaSummary worldModelSota{};
   std::vector<V15Gaussian3D> v15Gaussians;
   std::vector<uint8_t> v15RealityRgba;
+
+  void reserveCoreScratch(size_t maxSoilPatches, size_t maxTracks,
+                          size_t maxGhosts) {
+    soilPatches.reserve(maxSoilPatches);
+    detections2D.reserve(128u);
+    detections3D.reserve(128u);
+    tracks.reserve(maxTracks);
+    activeVoxels.reserve(4096u);
+    shadowVoxels.reserve(1024u);
+    worldGhosts.reserve(maxGhosts);
+  }
 
   void reserveV15Scratch(size_t maxGaussians, size_t realityBytes) {
     v15Gaussians.reserve(maxGaussians);
