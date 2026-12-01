@@ -1,5 +1,7 @@
 #include "perception/v15/GaussianWorldModel.hpp"
 #include "perception/BEVFormer.hpp"
+#include "perception/GaussianSpatialFilter.hpp"
+#include "perception/sota/Gaussian3DTypes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -256,44 +258,108 @@ void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoSta
         if (cnt > 0) vruBoost = clampf((edgeSum / static_cast<float>(cnt)) * 0.25f, 0.0f, 0.15f);
     }
 
-    for (const auto& tr : out.tracks) {
-        if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
-        const bool isPed = (tr.semantic == SemanticClass::Pedestrian);
-        const float nearB = (isPed && std::hypot(tr.worldPos.x - ego.pos.x, tr.worldPos.z - ego.pos.z) < 16.0f) ? vruBoost : 0.0f;
-        gaussians_.push_back({
-            {tr.worldPos.x, std::max(0.55f, tr.halfExtents.y), tr.worldPos.z, clampf(tr.score * 0.92f + nearB, 0.35f, 0.98f)},
-            {std::max(0.35f, tr.halfExtents.x), std::max(0.50f, tr.halfExtents.y),
-             std::max(0.35f, tr.halfExtents.z), static_cast<float>(static_cast<int>(tr.semantic))},
-            {tr.worldVel.x, tr.worldVel.z, tr.yaw, 1.0f},
-            isPed ? Vec4{0.18f, 0.92f, 0.42f, tr.score} : Vec4{0.95f, 0.28f, 0.16f, tr.score}});
-    }
+  const int memNx = staticMem.nx();
+  const int memNy = staticMem.ny();
+  const int nx = (memNx > 0 && memNy > 0 && memNx * memNy <= BevSupportMask::kMaxCells)
+    ? memNx : cfg.bevNx;
+  const int ny = (memNx > 0 && memNy > 0 && memNx * memNy <= BevSupportMask::kMaxCells)
+    ? memNy : cfg.bevNy;
+  const float dx = (nx > 0) ? ((cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(nx)) : 1.0f;
+  const float dy = (ny > 0) ? ((cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(ny)) : 1.0f;
+  const Mat4 wFromIso = BEVFormer::worldFromIsoEgo(ego);
+  const Mat4 isoFromW = wFromIso.inverseRigid();
+  BevSupportMask coveredCells;
+  coveredCells.clear();
 
-    staticMem.readbackCells(cellScratch_);
-    const int nx = staticMem.nx(), ny = staticMem.ny();
-    if (static_cast<int>(cellScratch_.size()) != nx * ny || nx <= 0 || ny <= 0) return;
-    const Mat4 wFromIso = BEVFormer::worldFromIsoEgo(ego);
-    const float dx = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(nx);
-    const float dy = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(ny);
-    int fusedVoxels = 0;
-    for (int iy = 0; iy < ny && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++iy) {
-        for (int ix = 0; ix < nx && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++ix) {
-            const auto& c = cellScratch_[static_cast<size_t>(iy) * nx + ix];
-            if (c.featConf.x < 0.35f || c.featConf.w < 0.55f) continue;
-            const float xIso = cfg.bevMinX + (ix + 0.5f) * dx, yIso = cfg.bevMinY + (iy + 0.5f) * dy;
-            const Vec3 wp = wFromIso.transformPoint({xIso, yIso, 0.0f});
-            const float h = std::max(0.7f, c.featConf.y);
-            const bool isSign = (static_cast<int>(std::lround(c.featConf.z)) == static_cast<int>(SemanticClass::SignalSign));
-            gaussians_.push_back({
-                {wp.x, 0.5f * h, wp.z, clampf(0.45f + 0.5f * c.featConf.w, 0.0f, 0.96f)},
-                {0.52f, 0.5f * h, 0.52f, c.featConf.z}, {0.0f, 0.0f, ego.yaw, 0.0f},
-                isSign ? Vec4{0.96f, 0.78f, 0.18f, c.featConf.w} : Vec4{0.42f, 0.48f, 0.56f, c.featConf.w}});
-            if (c.meta.z > 0.5f && fusedVoxels < 32 && xIso > 0.0f && std::abs(yIso) > 2.2f) {
-                out.activeVoxels.push_back({xIso, yIso, 0.5f * h, wp.x, wp.z,
-                    isSign ? SemanticClass::SignalSign : SemanticClass::Static, c.featConf.w, 0.0f, 0.0f, 0.05f});
-                ++fusedVoxels;
-            }
-        }
+  for (const auto& tr : out.tracks) {
+    if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
+    if (tr.state == TrackState::Removed ||
+        isUnconfirmedOffRoadVehicleTrack(isoFromW, tr)) {
+      continue;
     }
+    const bool isPed = (tr.semantic == SemanticClass::Pedestrian);
+    const float nearB = (isPed && std::hypot(tr.worldPos.x - ego.pos.x, tr.worldPos.z - ego.pos.z) < 16.0f)
+      ? vruBoost : 0.0f;
+    gaussians_.push_back({
+      {tr.worldPos.x, std::max(0.55f, tr.halfExtents.y), tr.worldPos.z,
+       clampf(tr.score * 0.92f + nearB, 0.35f, 0.98f)},
+      {std::max(0.35f, tr.halfExtents.x), std::max(0.50f, tr.halfExtents.y),
+       std::max(0.35f, tr.halfExtents.z), static_cast<float>(static_cast<int>(tr.semantic))},
+      {tr.worldVel.x, tr.worldVel.z, tr.yaw, 1.0f},
+      isPed ? Vec4{0.18f, 0.92f, 0.42f, tr.score} : Vec4{0.95f, 0.28f, 0.16f, tr.score}});
+    if (nx > 0 && ny > 0 && dx > 1e-4f && dy > 1e-4f) {
+      const Vec3 tIso = isoFromW.transformPoint(tr.worldPos);
+      const int ix = static_cast<int>(std::floor((tIso.x - cfg.bevMinX) / dx));
+      const int iy = static_cast<int>(std::floor((tIso.y - cfg.bevMinY) / dy));
+      const int trHalo = (tr.semantic == SemanticClass::Vehicle) ? 3 : 1;
+      coveredCells.markCell(ix, iy, nx, ny, trHalo);
+    }
+  }
+
+  ForegroundSignConeFilter signFilter;
+  signFilter.build(out.activeVoxels);
+  GroundedStaticColumnFilter groundCols;
+  groundCols.build(cfg, nx, ny, out.activeVoxels);
+  for (const auto& v : out.activeVoxels) {
+    if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
+    if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) continue;
+    if (signFilter.isRadialSignBleed(v) ||
+        groundCols.isDetachedHighStatic(cfg, nx, ny, v) ||
+        !shouldSeedVoxelForGaussian(v, 0.50f)) {
+      continue;
+    }
+    const int ix = (nx > 0 && dx > 1e-4f)
+      ? static_cast<int>(std::floor((v.egoX - cfg.bevMinX) / dx)) : -1;
+    const int iy = (ny > 0 && dy > 1e-4f)
+      ? static_cast<int>(std::floor((v.egoY - cfg.bevMinY) / dy)) : -1;
+    if (coveredCells.hasSupport(ix, iy, nx, ny)) continue;
+    const int halo = (v.sem == SemanticClass::Static || v.sem == SemanticClass::Curb) ? 1 : 0;
+    coveredCells.markCell(ix, iy, nx, ny, halo);
+
+    const float h = std::max(0.55f, v.wy);
+    const Vec3 col = sota::semanticDefaultColor(v.sem);
+    gaussians_.push_back({
+      {v.wx, std::max(0.35f, v.wy * 0.55f), v.wz, clampf(v.confidence, 0.35f, 0.96f)},
+      {0.50f, std::max(0.35f, 0.45f * h), 0.50f, static_cast<float>(static_cast<int>(v.sem))},
+      {0.0f, 0.0f, ego.yaw, 0.0f},
+      {col.x, col.y, col.z, clampf(v.confidence, 0.0f, 1.0f)}});
+  }
+
+  staticMem.readbackCells(cellScratch_);
+  if (static_cast<int>(cellScratch_.size()) != nx * ny || nx <= 0 || ny <= 0) return;
+  BevSupportMask occSupport;
+  occSupport.buildFromVoxelsShadowsAndTracks(
+    cfg, nx, ny, ego, out.activeVoxels, &out.shadowVoxels, out.tracks, signFilter);
+  int fusedVoxels = 0;
+  for (int iy = 0; iy < ny && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++iy) {
+    for (int ix = 0; ix < nx && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++ix) {
+      const auto& c = cellScratch_[static_cast<size_t>(iy) * nx + ix];
+      if (c.meta.z <= 0.5f || c.featConf.x < 0.45f || c.featConf.w < 0.78f) continue;
+      if (coveredCells.hasSupport(ix, iy, nx, ny) ||
+          !occSupport.hasSupport(ix, iy, nx, ny)) {
+        continue;
+      }
+      coveredCells.markCell(ix, iy, nx, ny, 1);
+      const float xIso = cfg.bevMinX + (static_cast<float>(ix) + 0.5f) * dx;
+      const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * dy;
+      const Vec3 wp = wFromIso.transformPoint({xIso, yIso, 0.0f});
+      const float h = std::max(0.7f, c.featConf.y);
+      const SemanticClass sem =
+        (static_cast<int>(std::lround(c.featConf.z)) == static_cast<int>(SemanticClass::SignalSign))
+        ? SemanticClass::SignalSign : SemanticClass::Static;
+      const Vec3 col = sota::semanticDefaultColor(sem);
+      gaussians_.push_back({
+        {wp.x, 0.5f * h, wp.z, clampf(0.45f + 0.5f * c.featConf.w, 0.0f, 0.96f)},
+        {0.52f, 0.5f * h, 0.52f, static_cast<float>(static_cast<int>(sem))},
+        {0.0f, 0.0f, ego.yaw, 0.0f},
+        {col.x, col.y, col.z, c.featConf.w}});
+      if (fusedVoxels < 32 && xIso > 0.0f && std::abs(yIso) > 2.2f) {
+        out.activeVoxels.push_back({xIso, yIso, 0.5f * h, wp.x, wp.z,
+          sem, c.featConf.w, 0.0f, 0.0f, 0.05f});
+        ++fusedVoxels;
+      }
+    }
+  }
 }
 
 } // namespace cybercab::v15
