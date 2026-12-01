@@ -10,6 +10,8 @@ constexpr float kMinTileCoher = 0.75f;
 constexpr size_t kMaxFrameEqReserve = 512u;
 constexpr size_t kRingFrameCap =
   static_cast<size_t>(CameraSelfCalib::kWindowFrames) + 2u;
+constexpr size_t kMaxEqRingCap = 4096u;
+constexpr int kStaleDecayStartFrames = 18;
 } // namespace
 
 CameraSelfCalib::~CameraSelfCalib() { destroy(); }
@@ -44,8 +46,9 @@ void CameraSelfCalib::rebind(const VulkanBuffer& bandsSSBO, int camW, int camH) 
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     tilesScratch_.resize(nTiles);
     obsScratch_.reserve(nTiles);
+    ws_.reserve(numCams_, nTiles);
   frameEqScratch_.reserve(kMaxFrameEqReserve);
-  eqRing_.reserve(kMaxFrameEqReserve * kRingFrameCap);
+  eqRing_.reserve(kMaxEqRingCap);
   eqFrameCounts_.reserve(kRingFrameCap);
 
     const VkDescriptorBufferInfo inInfo = bandsSSBO.descriptorInfo();
@@ -59,6 +62,7 @@ void CameraSelfCalib::rebind(const VulkanBuffer& bandsSSBO, int camW, int camH) 
 
 void CameraSelfCalib::reset() {
     state_ = {};
+    staleFrames_ = 0;
     eqRing_.clear();
     eqFrameCounts_.clear();
 }
@@ -91,15 +95,31 @@ CalibEstimate CameraSelfCalib::solveAndUpdate(const SimConfig& cfg) {
         }
     }
     // Chain planes only: noisy per-tile fallback planes would dominate a multi-frame window.
-    calib::extractEdgeNormals(cfg, w_, h_, obsScratch_, state_.pitchRad, state_.rollRad, frameEqScratch_, false);
-    eqRing_.insert(eqRing_.end(), frameEqScratch_.begin(), frameEqScratch_.end());
-    eqFrameCounts_.push_back(static_cast<int>(frameEqScratch_.size()));
-    if (static_cast<int>(eqFrameCounts_.size()) > kWindowFrames) {
-        eqRing_.erase(eqRing_.begin(), eqRing_.begin() + eqFrameCounts_.front());
-        eqFrameCounts_.erase(eqFrameCounts_.begin());
+    calib::extractEdgeNormals(cfg, w_, h_, obsScratch_, state_.pitchRad, state_.rollRad, ws_, frameEqScratch_, false);
+    const size_t wanted = std::min(frameEqScratch_.size(), kMaxEqRingCap);
+    while (!eqFrameCounts_.empty() &&
+           (static_cast<int>(eqFrameCounts_.size()) >= kWindowFrames ||
+            eqRing_.size() + wanted > kMaxEqRingCap)) {
+      const int dropCnt = std::min(static_cast<int>(eqRing_.size()), eqFrameCounts_.front());
+      eqRing_.erase(eqRing_.begin(), eqRing_.begin() + dropCnt);
+      eqFrameCounts_.erase(eqFrameCounts_.begin());
     }
+    const size_t addCount = std::min(wanted, kMaxEqRingCap - eqRing_.size());
+    eqRing_.insert(eqRing_.end(), frameEqScratch_.begin(),
+                   frameEqScratch_.begin() + static_cast<std::ptrdiff_t>(addCount));
+    eqFrameCounts_.push_back(static_cast<int>(addCount));
+
     const CalibEstimate meas = calib::solveUpright(eqRing_, state_.pitchRad, state_.rollRad);
-    if (meas.converged) state_ = meas;
+    if (meas.converged) {
+      state_ = meas;
+      staleFrames_ = 0;
+    } else if (++staleFrames_ > kStaleDecayStartFrames) {
+      state_.confidence *= 0.92f;
+      state_.pitchRad *= 0.98f;
+      state_.rollRad *= 0.98f;
+      state_.pitchDeg = radToDeg(state_.pitchRad);
+      state_.rollDeg = radToDeg(state_.rollRad);
+    }
     return state_;
 }
 

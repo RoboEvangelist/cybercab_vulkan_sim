@@ -126,10 +126,17 @@ AudioToken AudioTokenizer::process48kHzFrame(const std::array<std::array<float, 
     tok.bearingVehRad = wrapAngle(bestTheta);
 
     float bestF = kPilotCarrierHz, bestFp = -1.0f;
-    for (int i = 0; i <= 80; ++i) {
-        const float f = 840.0f + 2.0f * static_cast<float>(i);
-        const float p = goertzelPower(pcm[0].data(), kFrameSamples, f, fs);
-        if (p > bestFp) { bestFp = p; bestF = f; }
+    for (int i = 0; i <= 64; ++i) {
+      const float f = 856.0f + 2.0f * static_cast<float>(i);
+      float pSum = 0.0f;
+      for (int m = 0; m < kNumMics; ++m) {
+        pSum += goertzelPower(pcm[m].data(), kFrameSamples, f, fs);
+      }
+      const float p = pSum / static_cast<float>(kNumMics);
+      if (p > bestFp) {
+        bestFp = p;
+        bestF = f;
+      }
     }
     tok.peakFreqHz = bestF;
     tok.dopplerShiftHz = bestF - kPilotCarrierHz;

@@ -73,7 +73,7 @@ LatentEvalResult LatentPredictor::evaluateTokens(const PatchTokenGpu* prevSlot, 
         for (int dy = -1; dy <= dyHi; ++dy) {
           const int py = std::clamp(gy + dy, 0, kViewH - 1);
           for (int dx = -1; dx <= 1; ++dx) {
-            const int px = std::clamp(gx + yawShift + dx, 0, kViewW - 1);
+            const int px = std::clamp(gx - yawShift + dx, 0, kViewW - 1);
             const PatchTokenGpu& p =
               prevSlot[base + static_cast<size_t>(py) * kViewW + px];
             if (p.app0.w > 0.5f) best = std::min(best, tokenDiff(c, p));

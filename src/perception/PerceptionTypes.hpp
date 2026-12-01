@@ -143,7 +143,7 @@ struct V15PerceptionSummary {
     float kvCacheReuseRatio = 0.0f;
     float effectiveSpeedupX = 1.0f;
     float preferredLaneOffsetM = -1.95f;
-    float rearClearanceM = 40.0f;
+    float rearClearanceM = 0.0f;
   float calibPitchDeg = 0.0f;
   float calibRollDeg = 0.0f;
 };

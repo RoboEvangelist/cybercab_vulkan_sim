@@ -3,8 +3,10 @@
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
+#include <chrono>
 #include <cstring>
 #include <iostream>
+#include <thread>
 #include <vector>
 
 namespace cybercab {
@@ -45,13 +47,37 @@ VulkanContext::~VulkanContext() {
 void VulkanContext::init(bool enableValidation, SDL_Window* window) {
     if (initialized_) return;
     validationIssueCount_.store(0, std::memory_order_relaxed);
-    createInstance(enableValidation, window);
-    if (window) {
+    constexpr int kMaxGpuProbeAttempts = 6;
+    for (int attempt = 0; attempt < kMaxGpuProbeAttempts; ++attempt) {
+      createInstance(enableValidation, window);
+      if (window) {
         if (!SDL_Vulkan_CreateSurface(window, instance_, &surface_)) {
-            throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+          throw std::runtime_error(
+            std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
         }
+      }
+      pickPhysicalDevice(window != nullptr);
+      if (deviceProps_.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ||
+          attempt + 1 == kMaxGpuProbeAttempts) {
+        break;
+      }
+      if (surface_ != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance_, surface_, nullptr);
+        surface_ = VK_NULL_HANDLE;
+      }
+      if (debugMessenger_ != VK_NULL_HANDLE) {
+        auto fn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+          vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+        if (fn) fn(instance_, debugMessenger_, nullptr);
+        debugMessenger_ = VK_NULL_HANDLE;
+      }
+      if (instance_ != VK_NULL_HANDLE) {
+        vkDestroyInstance(instance_, nullptr);
+        instance_ = VK_NULL_HANDLE;
+      }
+      physicalDevice_ = VK_NULL_HANDLE;
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
     }
-    pickPhysicalDevice(window != nullptr);
     createLogicalDevice(window != nullptr);
     createCommandAndDescriptorPools();
     initialized_ = true;

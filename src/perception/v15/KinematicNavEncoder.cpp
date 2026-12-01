@@ -6,19 +6,25 @@
 namespace cybercab::v15 {
 
 void KinematicNavEncoder::reset() {
-    imuRing_.clear();
-    navTokens_ = {};
+  imuBuf_ = {};
+  imuHead_ = 0;
+  imuCount_ = 0;
+  navTokens_ = {};
 }
 
 void KinematicNavEncoder::pushImuSample(const ImuSample& s) {
-    if (static_cast<int>(imuRing_.size()) >= kImuCapacity) {
-        imuRing_.pop_front();
-    }
-    imuRing_.push_back(s);
+  if (imuCount_ < kImuCapacity) {
+    const int idx = (imuHead_ + imuCount_) % kImuCapacity;
+    imuBuf_[static_cast<size_t>(idx)] = s;
+    ++imuCount_;
+  } else {
+    imuBuf_[static_cast<size_t>(imuHead_)] = s;
+    imuHead_ = (imuHead_ + 1) % kImuCapacity;
+  }
 }
 
 void KinematicNavEncoder::pushControlStep(const EgoState& prevEgo, const EgoState& currEgo, float dt) {
-    const float safeDt = std::max(1e-4f, dt);
+    const float safeDt = clampf(dt, 1e-4f, 0.25f);
     const int subSteps = std::max(1, static_cast<int>(std::round(safeDt * 100.0f))); // 100 Hz sub-steps
     const float subDt = safeDt / static_cast<float>(subSteps);
     for (int i = 1; i <= subSteps; ++i) {
@@ -37,13 +43,16 @@ void KinematicNavEncoder::pushControlStep(const EgoState& prevEgo, const EgoStat
 
 const ImuSample& KinematicNavEncoder::latestSample() const {
     static const ImuSample kZero{};
-    return imuRing_.empty() ? kZero : imuRing_.back();
+    if (imuCount_ <= 0) return kZero;
+    const int lastIdx = (imuHead_ + imuCount_ - 1) % kImuCapacity;
+    return imuBuf_[static_cast<size_t>(lastIdx)];
 }
 
 ImuSample KinematicNavEncoder::meanImu() const {
-    if (imuRing_.empty()) return {};
+    if (imuCount_ <= 0) return {};
     ImuSample sum{};
-    for (const auto& s : imuRing_) {
+    for (int i = 0; i < imuCount_; ++i) {
+        const auto& s = imuBuf_[static_cast<size_t>((imuHead_ + i) % kImuCapacity)];
         sum.speed += s.speed;
         sum.accel += s.accel;
         sum.yawRate += s.yawRate;
@@ -52,7 +61,7 @@ ImuSample KinematicNavEncoder::meanImu() const {
         sum.rollRate += s.rollRate;
         sum.dt += s.dt;
     }
-    const float inv = 1.0f / static_cast<float>(imuRing_.size());
+    const float inv = 1.0f / static_cast<float>(imuCount_);
     sum.speed *= inv;
     sum.accel *= inv;
     sum.yawRate *= inv;

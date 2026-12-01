@@ -199,20 +199,42 @@ SafetyEvalNoAllocOutput evaluateAutoregSafetyNoAlloc(
   }
 
   if (in.sirenYield) {
+    mutEgo.autoshiftHoldSec = 0.0f;
     out.behavior = "YIELDING_SIREN";
     out.desiredSpeed = (in.perc.v15.sirenConfidence > p.sirenStopConfThresh) ? 0.0f
         : std::min(out.desiredSpeed, p.sirenYieldSpeedMs);
   } else if (!out.forwardRedundancyLost && !eqTag(out.behavior, "RED_LIGHT_HOLD") &&
              !eqTag(out.behavior, "STOP_SIGN_HOLD") && !eqTag(out.behavior, "YIELDING_PEDESTRIAN") &&
-             (std::abs(in.ego.speed) < kAutoshiftMaxStopSpdMs || in.ego.gear < 0) && in.bothLanesStaticBlocked) {
-    if (in.perc.v15.active && in.perc.v15.rearClearanceM > p.autoshiftMinRearClearM) {
-      out.gear = -1; out.desiredSpeed = p.autoshiftReverseSpeedMs;
-      out.behavior = "AUTOSHIFT_REVERSE"; out.aebTriggered = false;
+             (std::abs(in.ego.speed) < kAutoshiftMaxStopSpdMs || in.ego.gear < 0)) {
+    const float invHz = 1.0f / std::max(1.0f, in.cfg.controlHz);
+    const bool rearClear =
+      (in.perc.v15.active && in.perc.v15.rearClearanceM > p.autoshiftMinRearClearM);
+    if (in.bothLanesStaticBlocked) {
+      if (rearClear) {
+        mutEgo.autoshiftHoldSec = 0.50f;
+        out.gear = -1;
+        out.desiredSpeed = p.autoshiftReverseSpeedMs;
+        out.behavior = "AUTOSHIFT_REVERSE";
+        out.aebTriggered = false;
+      } else {
+        mutEgo.autoshiftHoldSec = 0.0f;
+        out.gear = 1;
+        out.desiredSpeed = 0.0f;
+      }
+    } else if (in.ego.gear < 0 && mutEgo.autoshiftHoldSec > 0.0f && rearClear) {
+      mutEgo.autoshiftHoldSec = std::max(0.0f, mutEgo.autoshiftHoldSec - invHz);
+      out.gear = -1;
+      out.desiredSpeed = p.autoshiftReverseSpeedMs;
+      out.behavior = "AUTOSHIFT_REVERSE";
+      out.aebTriggered = false;
     } else {
-      out.gear = 1; out.desiredSpeed = 0.0f;
+      mutEgo.autoshiftHoldSec = 0.0f;
     }
+  } else {
+    mutEgo.autoshiftHoldSec = 0.0f;
   }
   if (out.forwardRedundancyLost) {
+    mutEgo.autoshiftHoldSec = 0.0f;
     out.desiredSpeed = 0.0f;
     out.behavior = "SENSOR_SOILED_MRM";
     out.gear = 1;

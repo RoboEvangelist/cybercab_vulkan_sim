@@ -109,7 +109,10 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
     const float latHeading = (std::sin(ego.yaw) * curTan.z) - (std::cos(ego.yaw) * curTan.x);
     const float lookaheadDist = std::max(p.minLookaheadM, std::max(0.0f, ego.speed) * p.lookaheadTimeSec + p.lookaheadBaseM);
     const int trajSteps = std::max(8, cfg.trajSteps);
-    const bool sirenYield = (perc.v15.sirenDetected && perc.v15.sirenConfidence > p.sirenConfThresh);
+    const bool sirenRecedingBehind =
+      (std::abs(perc.v15.sirenBearingRad) > 2.09f && perc.v15.sirenDopplerHz < -6.0f);
+    const bool sirenYield =
+      (perc.v15.sirenDetected && perc.v15.sirenConfidence > p.sirenConfThresh && !sirenRecedingBehind);
     const float baseLats[2] = {-p.laneCenterAbsM, p.laneCenterAbsM};
     const int curLane = (currentLat >= 0.0f) ? 1 : 0;
     const float sE = std::sin(ego.yaw), cE = std::cos(ego.yaw);

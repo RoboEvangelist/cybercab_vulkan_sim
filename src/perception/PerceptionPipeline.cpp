@@ -94,9 +94,12 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
         static_cast<size_t>(v15::GaussianWorldModel::kRealityW) *
           static_cast<size_t>(v15::GaussianWorldModel::kRealityH) * 4u);
       v15_->beginFrameCpu(world, dt);
-    } else if (gf3d_) {
-      out.v15Gaussians.reserve(
-        static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians));
+    } else {
+      out.v15 = {};
+      if (gf3d_) {
+        out.v15Gaussians.reserve(
+          static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians));
+      }
     }
     {
         VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
@@ -165,6 +168,7 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
     out.bevSummary = bev_.readbackSummary();
     occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
     wm_.readbackGhosts(out.worldGhosts);
+    if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
     if (gf3d_) {
         const v15::StaticSpatialMemory* staticMemPtr = v15_ ? &v15_->staticMemory() : nullptr;
         gf3d_->runStage(cfg_, ego, &rig, staticMemPtr, out);
@@ -193,7 +197,6 @@ void PerceptionPipeline::runFrame(const VulkanContext& ctx,
     } else {
         out.worldModelSota = {};
     }
-    if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
 
     if (profiler) {
         out.gpuStageMs = profiler->resolveTimingsMs();

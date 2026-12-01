@@ -4,7 +4,6 @@
 #include "world/WorldEngine.hpp"
 
 #include <array>
-#include <deque>
 
 namespace cybercab::v15 {
 
@@ -38,14 +37,15 @@ public:
     void pushControlStep(const EgoState& prevEgo, const EgoState& currEgo, float dt);
     void encodeNavigation(const WorldEngine& world, float preferredLaneSign = -1.0f, float spacingM = 5.0f);
 
-    int sampleCount() const { return static_cast<int>(imuRing_.size()); }
+    int sampleCount() const { return imuCount_; }
     const ImuSample& latestSample() const;
     ImuSample meanImu() const;
     const std::array<NavWaypointToken, kNavWaypoints>& navTokens() const { return navTokens_; }
-    const std::deque<ImuSample>& imuRing() const { return imuRing_; }
 
 private:
-    std::deque<ImuSample> imuRing_;
+    std::array<ImuSample, kImuCapacity> imuBuf_{};
+    int imuHead_ = 0;
+    int imuCount_ = 0;
     std::array<NavWaypointToken, kNavWaypoints> navTokens_{};
 };
 

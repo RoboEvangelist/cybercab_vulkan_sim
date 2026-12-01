@@ -23,6 +23,29 @@ struct CameraMatrices {
     float renderScale = 1.0f;
 };
 
+struct alignas(16) IspPushConstants {
+  uint32_t camIndex = 0u;
+  uint32_t width = 0u;
+  uint32_t height = 0u;
+  uint32_t soiled = 0u;
+  Vec4 dist{};
+  Vec4 intr{};
+  float renderScale = 1.0f;
+  float timeSec = 0.0f;
+  uint32_t linearOut = 0u;
+  float fullWell = 0.0f;
+  float noiseA = 0.0f;
+  float noiseB = 0.0f;
+  uint32_t noiseSeed = 0u;
+  uint32_t noiseEnable = 0u;
+  uint32_t rccbEnable = 0u;
+  float displayGain = 1.0f;
+  uint32_t pad1 = 0u;
+  uint32_t pad2 = 0u;
+};
+static_assert(sizeof(IspPushConstants) == 96,
+              "IspPushConstants must match cam_isp_soil.comp layout");
+
 class CameraRigRenderer {
 public:
     CameraRigRenderer() = default;

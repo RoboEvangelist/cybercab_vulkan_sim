@@ -104,6 +104,7 @@ struct EgoState {
     float rollRate = 0.0f;
     float currentLateralOffset = -1.9f;
     int gear = 1; // 1 = Drive, -1 = Reverse (v15 Autoshift)
+    float autoshiftHoldSec = 0.0f;
     float stopSignHoldTimer = 0.0f;
     float passedStopSignCooldown = 0.0f;
     std::string behaviorState = "CRUISING";

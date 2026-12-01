@@ -1,6 +1,8 @@
 #include "perception/v15/V15Pipeline.hpp"
 #include "perception/BEVFormer.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace cybercab::v15 {
@@ -30,9 +32,14 @@ void V15Pipeline::init(const VulkanContext& ctx, const SimConfig& cfg, const Cam
     cfg_ = &cfg;
     const int numCams = cfg.cameras.empty() ? 8 : static_cast<int>(cfg.cameras.size());
     const int w = rig.camWidth(), h = rig.camHeight();
-    freqSplit_.init(ctx, rig.cameraLinearSSBO(), w, h, numCams, FreqSplitParams::forConfig(w, cfg));
-    selfCalib_.init(ctx, cfg, freqSplit_.bandsSSBO(), w, h);
-    rectifier_.init(ctx, cfg, rig.cameraLinearSSBO(), freqSplit_.bandsSSBO(), w, h);
+    downsampler_.init(ctx, rig.cameraLinearSSBO(), w, h, numCams);
+    const VulkanBuffer& linBuf =
+      downsampler_.isActive() ? downsampler_.outputSSBO() : rig.cameraLinearSSBO();
+    const int effW = downsampler_.dstWidth();
+    const int effH = downsampler_.dstHeight();
+    freqSplit_.init(ctx, linBuf, effW, effH, numCams, FreqSplitParams::forConfig(effW, cfg));
+    selfCalib_.init(ctx, cfg, freqSplit_.bandsSSBO(), effW, effH);
+    rectifier_.init(ctx, cfg, linBuf, freqSplit_.bandsSSBO(), effW, effH);
     patchTokenizer_.init(ctx, rectifier_);
     staticMem_.init(ctx, cfg, rectifier_, patchTokenizer_);
     gaussianWorld_.initSplatGpu(ctx);
@@ -41,12 +48,19 @@ void V15Pipeline::init(const VulkanContext& ctx, const SimConfig& cfg, const Cam
 
 void V15Pipeline::onCameraResized(const CameraRigRenderer& rig) {
     if (!initialized_ || !cfg_) return;
+    const int numCams = cfg_->cameras.empty() ? 8 : static_cast<int>(cfg_->cameras.size());
     const int w = rig.camWidth(), h = rig.camHeight();
-    freqSplit_.rebind(rig.cameraLinearSSBO(), w, h, FreqSplitParams::forConfig(w, *cfg_));
-    selfCalib_.rebind(freqSplit_.bandsSSBO(), w, h);
-    rectifier_.rebind(*cfg_, rig.cameraLinearSSBO(), freqSplit_.bandsSSBO(), w, h);
-    rectifier_.updateViews(*cfg_, w, h, selfCalib_.vehicleCalibMatrix());
+    downsampler_.rebind(rig.cameraLinearSSBO(), w, h, numCams);
+    const VulkanBuffer& linBuf =
+      downsampler_.isActive() ? downsampler_.outputSSBO() : rig.cameraLinearSSBO();
+    const int effW = downsampler_.dstWidth();
+    const int effH = downsampler_.dstHeight();
+    freqSplit_.rebind(linBuf, effW, effH, FreqSplitParams::forConfig(effW, *cfg_));
+    selfCalib_.rebind(freqSplit_.bandsSSBO(), effW, effH);
+    rectifier_.rebind(*cfg_, linBuf, freqSplit_.bandsSSBO(), effW, effH);
+    rectifier_.updateViews(*cfg_, effW, effH, selfCalib_.vehicleCalibMatrix());
     patchTokenizer_.updateSpecs(rectifier_);
+    patchTokenizer_.reset();
 }
 
 void V15Pipeline::reset() {
@@ -72,6 +86,7 @@ void V15Pipeline::destroy() {
     rectifier_.destroy();
     selfCalib_.destroy();
     freqSplit_.destroy();
+    downsampler_.destroy();
     latentPred_.reset();
     kinNav_.reset();
     audioToken_ = {};
@@ -95,6 +110,9 @@ void V15Pipeline::recordFrontEnd(VkCommandBuffer cmd, GpuProfiler* profiler, flo
     if (!initialized_ || !cfg_) return;
     rectifier_.updateViews(*cfg_, freqSplit_.width(), freqSplit_.height(), selfCalib_.vehicleCalibMatrix());
     patchTokenizer_.updateSpecs(rectifier_);
+    if (downsampler_.isActive()) {
+      runStage(cmd, profiler, "1b_v15_box_downsample", [&] { downsampler_.recordDispatch(cmd); });
+    }
     runStage(cmd, profiler, "1c_v15_freq_split", [&] { freqSplit_.recordDispatch(cmd); });
     runStage(cmd, profiler, "2a_v15_self_calib", [&] { selfCalib_.recordDispatch(cmd); });
     runStage(cmd, profiler, "2b_v15_virt_rectify", [&] { rectifier_.recordDispatch(cmd); });
@@ -132,10 +150,22 @@ void V15Pipeline::finishBackEnd(const VulkanContext& ctx, const EgoState& ego,
     const Mat4 isoFromWorld = BEVFormer::worldFromIsoEgo(ego).inverseRigid();
     float rearClearM = 40.0f;
     for (const auto& g : gaussianWorld_.gaussians()) {
-        const Vec3 pIso = isoFromWorld.transformPoint({g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z});
-        if (pIso.x < -0.6f && std::abs(pIso.y) < 1.65f) {
-            rearClearM = std::min(rearClearM, std::max(0.0f, (-0.94f - pIso.x) - g.scaleSem.z));
-        }
+      if (g.meanOpacity.w < 0.25f) continue;
+      const auto sem = static_cast<SemanticClass>(static_cast<int>(std::lround(g.scaleSem.w)));
+      if (sem == SemanticClass::Empty || sem == SemanticClass::SignalSign ||
+          sem == SemanticClass::Overhang || sem == SemanticClass::Curb ||
+          sem == SemanticClass::OccShadow) {
+        continue;
+      }
+      const Vec3 pIso = isoFromWorld.transformPoint({g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z});
+      if (pIso.z > 2.2f) continue;
+      if (sem == SemanticClass::Static && pIso.z + g.scaleSem.y < 0.28f) continue;
+      if (pIso.x < -0.6f && std::abs(pIso.y) < 1.65f) {
+        const float relYaw = g.velYaw.z - ego.yaw;
+        const float longExt = std::abs(std::sin(relYaw)) * g.scaleSem.x +
+                              std::abs(std::cos(relYaw)) * g.scaleSem.z;
+        rearClearM = std::min(rearClearM, std::max(0.0f, (-0.94f - pIso.x) - longExt));
+      }
     }
   out.v15Gaussians.assign(gaussianWorld_.gaussians().begin(),
                           gaussianWorld_.gaussians().end());

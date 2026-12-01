@@ -164,13 +164,13 @@ TEST(V15PhotonNoiseGpuTest, DarkScenePinsReadNoiseInterceptB) {
     VulkanContext ctx;
     ctx.init(false, nullptr);
     constexpr int kS = 128;
-    struct IspPC { uint32_t c, w, h, soil; Vec4 dist, intr; float rs, t; uint32_t lin; float fw, a, b; uint32_t seed, en; };
     VulkanComputePipeline pipe;
     pipe.create(ctx, "shaders/cam_isp_soil.comp.spv",
                 {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT, 1},
                  {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT, 1},
                  {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, 1},
-                 {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, 1}}, sizeof(IspPC));
+                 {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, 1}},
+                sizeof(IspPushConstants));
     VulkanImage raw, dst;
     raw.create(ctx, kS, kS, VK_FORMAT_R16G16B16A16_SFLOAT,
                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, true);
@@ -207,8 +207,11 @@ TEST(V15PhotonNoiseGpuTest, DarkScenePinsReadNoiseInterceptB) {
             VulkanImage::cmdTransitionLayout(cmd, raw.handle(), VK_IMAGE_ASPECT_COLOR_BIT,
                                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             raw.setLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            IspPC pc{0, kS, kS, 0, {}, {140, 140, kS * 0.5f, kS * 0.5f}, 1.0f, 0.0f,
-                     1u, photon::kFullWellRadiance, cfg.photonShotNoiseA, cfg.photonReadNoiseB, 42u, uint32_t(pass)};
+            const IspPushConstants pc{
+              0u, kS, kS, 0u, {}, {140.0f, 140.0f, kS * 0.5f, kS * 0.5f},
+              1.0f, 0.0f, 1u, photon::kFullWellRadiance,
+              cfg.photonShotNoiseA, cfg.photonReadNoiseB, 42u,
+              static_cast<uint32_t>(pass), 0u, 1.0f, 0u, 0u};
             pipe.bindAndDispatch(cmd, set, kS / 16, kS / 16, 1, &pc, sizeof(pc));
             ctx.endSingleTimeCommands(cmd);
             linBuf.downloadVector(pass == 0 ? clean : noisy);

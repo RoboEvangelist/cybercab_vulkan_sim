@@ -10,6 +10,7 @@
 #include "perception/v15/GaussianWorldModel.hpp"
 #include "perception/v15/KinematicNavEncoder.hpp"
 #include "perception/v15/LatentPredictor.hpp"
+#include "perception/v15/LinearBoxDownsampler.hpp"
 #include "perception/v15/PatchTokenizer.hpp"
 #include "perception/v15/StaticSpatialMemory.hpp"
 #include "perception/v15/VirtualCameraRectifier.hpp"
@@ -44,6 +45,7 @@ public:
 
     bool isInitialized() const { return initialized_; }
     const FrequencySplit& frequencySplit() const { return freqSplit_; }
+    const LinearBoxDownsampler& downsampler() const { return downsampler_; }
     const CameraSelfCalib& selfCalib() const { return selfCalib_; }
     const VirtualCameraRectifier& rectifier() const { return rectifier_; }
     const PatchTokenizer& patchTokenizer() const { return patchTokenizer_; }
@@ -56,6 +58,7 @@ public:
 private:
     const SimConfig* cfg_ = nullptr;
     bool initialized_ = false;
+    LinearBoxDownsampler downsampler_;
     FrequencySplit freqSplit_;
     CameraSelfCalib selfCalib_;
     VirtualCameraRectifier rectifier_;

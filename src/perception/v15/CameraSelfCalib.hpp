@@ -46,9 +46,11 @@ private:
     VulkanBuffer tilesSSBO_;
     std::vector<TileGpu> tilesScratch_;
     std::vector<CalibRayObs> obsScratch_;
+    calib::EdgeNormalWorkspace ws_;
     std::vector<Vec4> frameEqScratch_;
     std::vector<Vec4> eqRing_;
     std::vector<int> eqFrameCounts_;
+    int staleFrames_ = 0;
     CalibEstimate state_{};
 };
 

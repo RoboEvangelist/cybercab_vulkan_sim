@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 
@@ -72,7 +73,7 @@ void StaticSpatialMemory::init(const VulkanContext& ctx, const SimConfig& cfg,
 
 void StaticSpatialMemory::reset() {
     hasPrevEgo_ = false;
-    prevEgo_ = {};
+    warpAnchorEgo_ = {};
     if (!ctx_) return;
     std::vector<StaticCellGpu> zeros(static_cast<size_t>(nx_) * ny_);
     prevMem_.uploadVector(zeros);
@@ -114,9 +115,31 @@ void StaticSpatialMemory::recordDispatch(VkCommandBuffer cmd, const SimConfig& c
     const Vec4 zAnchors = (cfg.bevZAnchors.size() >= 4)
         ? Vec4{cfg.bevZAnchors[0], cfg.bevZAnchors[1], cfg.bevZAnchors[2], cfg.bevZAnchors[3]}
         : Vec4{0.35f, 0.90f, 1.50f, 2.20f};
-    const Mat4 prevIsoFromCurr = hasPrevEgo_
-        ? (BEVFormer::worldFromIsoEgo(prevEgo_).inverseRigid() * BEVFormer::worldFromIsoEgo(ego))
-        : Mat4::identity();
+    const float dxCell = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(std::max(1, nx_));
+    const float dyCell = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(std::max(1, ny_));
+    Mat4 prevIsoFromCurr = Mat4::identity();
+    bool advanceAnchorFull = !hasPrevEgo_;
+    if (hasPrevEgo_) {
+      const Mat4 rel = BEVFormer::worldFromIsoEgo(warpAnchorEgo_).inverseRigid() *
+                       BEVFormer::worldFromIsoEgo(ego);
+      const float tx = rel.at(0, 3);
+      const float ty = rel.at(1, 3);
+      const float dYaw = std::atan2(rel.at(1, 0), rel.at(0, 0));
+      if (std::abs(dYaw) >= 0.02f ||
+          std::abs(tx) >= 1.5f * dxCell ||
+          std::abs(ty) >= 1.5f * dyCell) {
+        prevIsoFromCurr = rel;
+        advanceAnchorFull = true;
+      } else if (std::abs(tx) >= 0.5f * dxCell || std::abs(ty) >= 0.5f * dyCell) {
+        const float qx = std::round(tx / dxCell);
+        const float qy = std::round(ty / dyCell);
+        prevIsoFromCurr.at(0, 3) = qx * dxCell;
+        prevIsoFromCurr.at(1, 3) = qy * dyCell;
+        const Vec3 stepW = BEVFormer::worldFromIsoEgo(warpAnchorEgo_).transformVector(
+          {qx * dxCell, qy * dyCell, 0.0f});
+        warpAnchorEgo_.pos += stepW;
+      }
+    }
     StaticMemPC pc{
         prevIsoFromCurr, zAnchors, static_cast<uint32_t>(nx_), static_cast<uint32_t>(ny_),
         0u, hasPrevEgo_ ? 1u : 0u, patches.latestWrittenSlot(),
@@ -130,13 +153,34 @@ void StaticSpatialMemory::recordDispatch(VkCommandBuffer cmd, const SimConfig& c
     cmdComputeBarrier(cmd);
     pc.pass = 1u;
     pipe_.bindAndDispatch(cmd, set_, gx, gy, 1u, &pc, sizeof(pc));
-    cmdComputeBarrier(cmd);
+
+    const VkBufferMemoryBarrier preCopy{
+      VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr,
+      VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+      currMem_.handle(), 0, currMem_.size()
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 1, &preCopy, 0, nullptr);
 
     const VkBufferCopy copyRegion{0, 0, currMem_.size()};
     vkCmdCopyBuffer(cmd, currMem_.handle(), prevMem_.handle(), 1, &copyRegion);
-    cmdComputeBarrier(cmd);
-    prevEgo_ = ego;
-    hasPrevEgo_ = true;
+
+    const VkBufferMemoryBarrier postCopy{
+      VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr,
+      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+      prevMem_.handle(), 0, prevMem_.size()
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                         0, nullptr, 1, &postCopy, 0, nullptr);
+
+    if (advanceAnchorFull) {
+      warpAnchorEgo_ = ego;
+      hasPrevEgo_ = true;
+    }
 }
 
 StaticMemStats StaticSpatialMemory::readbackStats() const {

@@ -105,7 +105,8 @@ void main() {
 
     const StaticCellGpu prev = uWarpedMem.cells[idx];
     const float occObs = clamp(voteSum / max(viewsHit * 2.5, 1.0), 0.0, 1.0);
-    const bool lockedPrev = (prev.meta.z > 0.5);
+    const bool lockExpired = (prev.meta.x > 12.0 && viewsHit < 1.0);
+    const bool lockedPrev = (prev.meta.z > 0.5) && !lockExpired;
     const bool unchangedLocked = lockedPrev && !dynMask && viewsHit >= 2.0 && abs(occObs - prev.featConf.x) < 0.12;
     const bool shouldSkip = lockedPrev && (dynMask || viewsHit < 2.0 || unchangedLocked);
 
@@ -128,6 +129,9 @@ void main() {
         atomicAdd(uStats.refreshedCount, 1u);
     } else {
         outCell.featConf.w = max(0.0, prev.featConf.w * exp(-pc.decayRate * pc.dt));
+        if (lockExpired) {
+            outCell.featConf.x *= exp(-pc.decayRate * pc.dt);
+        }
         outCell.meta.z = (outCell.featConf.w >= pc.lockThresh) ? 1.0 : 0.0;
         outCell.meta.w = 0.0;
     }

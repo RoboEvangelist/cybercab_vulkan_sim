@@ -1,0 +1,38 @@
+#version 450
+// FSD v15 Module 1b: separable area-averaging linear photon downsampler for high-res
+// (>724 px wide) multi-camera inputs before FrequencySplit, SelfCalib, and Rectifier.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcLinearIn { vec4 px[]; } uSrc;
+layout(std430, binding = 1) writeonly buffer DstLinearOut { vec4 px[]; } uDst;
+
+layout(push_constant) uniform DownsamplePC {
+    uint srcW;
+    uint srcH;
+    uint dstW;
+    uint dstH;
+    uint numCams;
+    uint factor;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    const uint cam = gl_GlobalInvocationID.z;
+    if (x >= pc.dstW || y >= pc.dstH || cam >= pc.numCams) return;
+
+    const uint f = max(1u, pc.factor);
+    const uint sx0 = x * f;
+    const uint sy0 = y * f;
+    const uint srcBase = cam * pc.srcH * pc.srcW;
+    vec4 acc = vec4(0.0);
+    for (uint dy = 0u; dy < f; ++dy) {
+        const uint sy = min(pc.srcH - 1u, sy0 + dy);
+        for (uint dx = 0u; dx < f; ++dx) {
+            const uint sx = min(pc.srcW - 1u, sx0 + dx);
+            acc += uSrc.px[srcBase + sy * pc.srcW + sx];
+        }
+    }
+    const float invArea = 1.0 / float(f * f);
+    uDst.px[(cam * pc.dstH + y) * pc.dstW + x] = acc * invArea;
+}

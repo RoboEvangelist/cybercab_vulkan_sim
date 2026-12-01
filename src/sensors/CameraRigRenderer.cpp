@@ -16,29 +16,6 @@ struct alignas(16) ScenePushConstants {
     Vec4 hdrParams; // x = max output radiance
 };
 
-struct alignas(16) IspPushConstants {
-    uint32_t camIndex;
-    uint32_t width;
-    uint32_t height;
-    uint32_t soiled;
-    Vec4 dist;
-    Vec4 intr;
-    float renderScale;
-    float timeSec;
-    uint32_t linearOut;
-    float fullWell;
-    float noiseA;
-    float noiseB;
-    uint32_t noiseSeed;
-    uint32_t noiseEnable;
-  uint32_t rccbEnable;
-  float displayGain;
-  uint32_t pad1;
-  uint32_t pad2;
-};
-static_assert(sizeof(IspPushConstants) == 96,
-              "IspPushConstants must match cam_isp_soil.comp layout");
-
 constexpr float kDaySkyR = 0.545f;
 constexpr float kDaySkyG = 0.722f;
 constexpr float kDaySkyB = 0.910f;

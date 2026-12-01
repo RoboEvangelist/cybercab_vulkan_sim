@@ -56,7 +56,7 @@ private:
     const VulkanContext* ctx_ = nullptr;
     int nx_ = 60, ny_ = 40;
     bool hasPrevEgo_ = false;
-    EgoState prevEgo_{};
+    EgoState warpAnchorEgo_{};
     VulkanComputePipeline pipe_;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
     VulkanBuffer prevMem_, warpedMem_, currMem_, viewsSSBO_, tracksSSBO_, statsSSBO_;
