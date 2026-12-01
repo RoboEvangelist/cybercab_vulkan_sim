@@ -1,7 +1,6 @@
 #include "core/TraceLogger.hpp"
 #include "planning/SafetyCommon.hpp"
 #include <cmath>
-#include <json/json.h>
 #include <cstdio>
 #include <string_view>
 
@@ -94,15 +93,6 @@ public:
     commaIfNeeded();
     appendKey(key);
     appendEscapedString(val);
-    needComma_ = true;
-  }
-
-  void rawJsonField(std::string_view key, const Json::Value& v) {
-    commaIfNeeded();
-    appendKey(key);
-    Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
-    out_.append(Json::writeString(wb, v));
     needComma_ = true;
   }
 
@@ -285,74 +275,66 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
   jw.endObject();
 
   if (perc.v15.active) {
-  if (perc.v15.active) {
-    Json::Value jV15;
-    jV15["active"] = true;
-    jV15["gear"] = ego.gear;
-    jV15["lat_offset_m"] = finiteOrZero(ego.currentLateralOffset);
-    jV15["preferred_lane_offset_m"] =
-      finiteOrZero(perc.v15.preferredLaneOffsetM);
-    jV15["calib_pitch_deg"] = finiteOrZero(perc.v15.calibPitchDeg);
-    jV15["calib_roll_deg"] = finiteOrZero(perc.v15.calibRollDeg);
-    jV15["siren_detected"] = perc.v15.sirenDetected;
-    jV15["siren_confidence"] = finiteOrZero(perc.v15.sirenConfidence);
-    jV15["siren_bearing_rad"] = finiteOrZero(perc.v15.sirenBearingRad);
-    jV15["siren_doppler_hz"] = finiteOrZero(perc.v15.sirenDopplerHz);
-    jV15["rear_clearance_m"] = finiteOrZero(perc.v15.rearClearanceM);
-    jV15["latent_novelty"] = finiteOrZero(perc.v15.latentNovelty);
-    jV15["surprise_sigma_delta"] = finiteOrZero(perc.v15.surpriseSigmaDelta);
-    jV15["static_skip_ratio"] = finiteOrZero(perc.v15.staticSkipRatio);
-    jV15["token_sparsity_ratio"] = finiteOrZero(perc.v15.tokenSparsityRatio);
-    jV15["kv_cache_reuse_ratio"] = finiteOrZero(perc.v15.kvCacheReuseRatio);
-    jV15["effective_speedup_x"] = finiteOrZero(perc.v15.effectiveSpeedupX);
-    jV15["gaussian_count"] = static_cast<int>(perc.v15Gaussians.size());
-    jV15["reality_view_bytes"] = static_cast<int>(perc.v15RealityRgba.size());
-    jw.rawJsonField("v15", jV15);
+    jw.beginObject("v15");
+    jw.fieldBool("active", true);
+    jw.fieldInt("gear", ego.gear);
+    jw.fieldFloat("lat_offset_m", ego.currentLateralOffset);
+    jw.fieldFloat("preferred_lane_offset_m", perc.v15.preferredLaneOffsetM);
+    jw.fieldFloat("calib_pitch_deg", perc.v15.calibPitchDeg);
+    jw.fieldFloat("calib_roll_deg", perc.v15.calibRollDeg);
+    jw.fieldBool("siren_detected", perc.v15.sirenDetected);
+    jw.fieldFloat("siren_confidence", perc.v15.sirenConfidence);
+    jw.fieldFloat("siren_bearing_rad", perc.v15.sirenBearingRad);
+    jw.fieldFloat("siren_doppler_hz", perc.v15.sirenDopplerHz);
+    jw.fieldFloat("rear_clearance_m", perc.v15.rearClearanceM);
+    jw.fieldFloat("latent_novelty", perc.v15.latentNovelty);
+    jw.fieldFloat("surprise_sigma_delta", perc.v15.surpriseSigmaDelta);
+    jw.fieldFloat("static_skip_ratio", perc.v15.staticSkipRatio);
+    jw.fieldFloat("token_sparsity_ratio", perc.v15.tokenSparsityRatio);
+    jw.fieldFloat("kv_cache_reuse_ratio", perc.v15.kvCacheReuseRatio);
+    jw.fieldFloat("effective_speedup_x", perc.v15.effectiveSpeedupX);
+    jw.fieldInt("gaussian_count", static_cast<int>(perc.v15Gaussians.size()));
+    jw.fieldInt("reality_view_bytes", static_cast<int>(perc.v15RealityRgba.size()));
+    jw.endObject();
   }
 
   if (perc.gaussianFormer3D.active) {
-    Json::Value jGf;
-    jGf["active"] = true;
-    jGf["used_deformable_attn"] = perc.gaussianFormer3D.usedDeformableAttn;
-    jGf["init_seed_count"] = perc.gaussianFormer3D.initSeedCount;
-    jGf["gaussian_count"] = perc.gaussianFormer3D.gaussianCount;
-    jGf["cam_corroborated_count"] = perc.gaussianFormer3D.camCorroboratedCount;
-    jGf["splatted_voxel_count"] = perc.gaussianFormer3D.splattedVoxelCount;
-    jGf["mean_opacity"] = finiteOrZero(perc.gaussianFormer3D.meanOpacity);
-    jGf["mean_semantic_conf"] =
-      finiteOrZero(perc.gaussianFormer3D.meanSemanticConf);
-    jGf["mean_scale_m"] = finiteOrZero(perc.gaussianFormer3D.meanScaleM);
-    jGf["attn_residual_m"] = finiteOrZero(perc.gaussianFormer3D.attnResidualM);
-    jw.rawJsonField("gaussianformer3d", jGf);
+    jw.beginObject("gaussianformer3d");
+    jw.fieldBool("active", true);
+    jw.fieldBool("used_deformable_attn", perc.gaussianFormer3D.usedDeformableAttn);
+    jw.fieldUInt("init_seed_count", perc.gaussianFormer3D.initSeedCount);
+    jw.fieldUInt("gaussian_count", perc.gaussianFormer3D.gaussianCount);
+    jw.fieldUInt("cam_corroborated_count", perc.gaussianFormer3D.camCorroboratedCount);
+    jw.fieldUInt("splatted_voxel_count", perc.gaussianFormer3D.splattedVoxelCount);
+    jw.fieldFloat("mean_opacity", perc.gaussianFormer3D.meanOpacity);
+    jw.fieldFloat("mean_semantic_conf", perc.gaussianFormer3D.meanSemanticConf);
+    jw.fieldFloat("mean_scale_m", perc.gaussianFormer3D.meanScaleM);
+    jw.fieldFloat("attn_residual_m", perc.gaussianFormer3D.attnResidualM);
+    jw.endObject();
   }
 
   if (perc.worldModelSota.active) {
-    Json::Value jWm;
-    jWm["mode"] = cfg.worldModelMode;
-    jWm["hierarchical"] = perc.worldModelSota.hierarchical;
-    jWm["weights_from_file"] = perc.worldModelSota.weightsLoadedFromFile;
-    jWm["fmea_fallback"] = perc.worldModelSota.fmeaFallbackTriggered;
-    jWm["fmea_fault_mask"] = static_cast<Json::UInt>(perc.worldModelSota.fmeaFaultMask);
-    jWm["pred_surprise"] = finiteOrZero(perc.worldModelSota.predSurprise);
-    jWm["surprise_sigma_delta"] =
-      finiteOrZero(perc.worldModelSota.surpriseSigmaDelta);
-    jWm["sigreg_loss"] = finiteOrZero(perc.worldModelSota.sigregLoss);
-    jWm["latent_norm"] = finiteOrZero(perc.worldModelSota.latentNorm);
-    jWm["best_rollout_energy"] =
-      finiteOrZero(perc.worldModelSota.bestRolloutEnergy);
-    jWm["macro_subgoal"] = perc.worldModelSota.macroSubgoalCode;
-    jWm["macro_subgoal_lat_m"] =
-      finiteOrZero(perc.worldModelSota.macroSubgoalLatM);
-    jWm["macro_subgoal_speed_ms"] =
-      finiteOrZero(perc.worldModelSota.macroSubgoalSpeedMs);
-    jWm["rec_lat_m"] = finiteOrZero(perc.worldModelSota.recommendedLatM);
-    jWm["rec_speed_scale"] =
-      finiteOrZero(perc.worldModelSota.recommendedSpeedScale);
-    jWm["stage_cpu_ms"] = finiteOrZeroD(perc.worldModelSota.stageCpuMs);
-    jw.rawJsonField("world_model_sota", jWm);
+    jw.beginObject("world_model_sota");
+    jw.fieldStr("mode", cfg.worldModelMode);
+    jw.fieldBool("hierarchical", perc.worldModelSota.hierarchical);
+    jw.fieldBool("weights_from_file", perc.worldModelSota.weightsLoadedFromFile);
+    jw.fieldBool("fmea_fallback", perc.worldModelSota.fmeaFallbackTriggered);
+    jw.fieldUInt("fmea_fault_mask", perc.worldModelSota.fmeaFaultMask);
+    jw.fieldFloat("pred_surprise", perc.worldModelSota.predSurprise);
+    jw.fieldFloat("surprise_sigma_delta", perc.worldModelSota.surpriseSigmaDelta);
+    jw.fieldFloat("sigreg_loss", perc.worldModelSota.sigregLoss);
+    jw.fieldFloat("latent_norm", perc.worldModelSota.latentNorm);
+    jw.fieldFloat("best_rollout_energy", perc.worldModelSota.bestRolloutEnergy);
+    jw.fieldInt("macro_subgoal", perc.worldModelSota.macroSubgoalCode);
+    jw.fieldFloat("macro_subgoal_lat_m", perc.worldModelSota.macroSubgoalLatM);
+    jw.fieldFloat("macro_subgoal_speed_ms", perc.worldModelSota.macroSubgoalSpeedMs);
+    jw.fieldFloat("rec_lat_m", perc.worldModelSota.recommendedLatM);
+    jw.fieldFloat("rec_speed_scale", perc.worldModelSota.recommendedSpeedScale);
+    jw.fieldDouble("stage_cpu_ms", perc.worldModelSota.stageCpuMs);
+    jw.endObject();
   }
 
-
+  jw.fieldBool("sat_contact", contact.occurred);
   if (contact.occurred) {
     jw.fieldStr("sat_contact_other", contact.otherId);
   }
