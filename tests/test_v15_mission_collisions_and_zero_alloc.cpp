@@ -1,7 +1,11 @@
 #include "MetricsEvalHelpers.hpp"
 #include "app/V15HudOverlay.hpp"
+#include "core/GpuProfiler.hpp"
+#include "core/TraceLogger.hpp"
 #include "perception/PerceptionPipeline.hpp"
 #include "perception/v15/GaussianWorldModel.hpp"
+#include "perception/v15/RoadGaussianSoA.hpp"
+#include "perception/v15/VirtualCameraRectifier.hpp"
 #include "planning/TrajectoryPlanner.hpp"
 #include "planning/v15/AutoregressivePolicy.hpp"
 #include "planning/v15/GaussianRolloutScorer.hpp"
@@ -9,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <new>
 #include <string>
 #include <vector>
@@ -189,6 +194,78 @@ TEST_F(V15MissionAndZeroAllocTest, SteadyStateHotPathZeroHeapAllocations) {
   }
   RecordProperty("hot_path_alloc_count", std::to_string(gHotAllocCount));
   EXPECT_EQ(gHotAllocCount, kZeroAllocs);
+}
+
+TEST_F(V15MissionAndZeroAllocTest, ProfilerLoggerRectifierAndRoadSoASteadyZeroAllocs) {
+  SimConfig cfg = loadV15Cfg();
+  WorldEngine world(cfg);
+  PerceptionFrameOutput perc{};
+  perc.v15.active = true;
+  const auto& ego = world.ego();
+  setSingleVeh(perc, {ego.pos.x + kHotLeadX, kCarHe.y, ego.pos.z},
+               {kHotLeadVx, 0.0f, 0.0f}, ego.yaw);
+  PlannerCommand cmd{};
+  cmd.behaviorState = "CRUISING";
+
+  // Warm GpuProfiler + StageTimingMap node allocation
+  GpuProfiler profiler;
+  profiler.init(s_ctx, 16);
+  VulkanBuffer bufA, bufB;
+  bufA.create(s_ctx, 64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  bufB.create(s_ctx, 64, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  const VkBufferCopy cpy{0, 0, 64};
+  auto runProfStep = [&]() {
+    VkCommandBuffer c = s_ctx.beginSingleTimeCommands();
+    profiler.reset(c);
+    profiler.beginStage(c, "1_cam_render");
+    vkCmdCopyBuffer(c, bufA.handle(), bufB.handle(), 1, &cpy);
+    profiler.endStage(c, "1_cam_render");
+    s_ctx.endSingleTimeCommands(c);
+    profiler.resolveTimingsMs(perc.gpuStageMs);
+  };
+  runProfStep();
+
+  // Warm VirtualCameraRectifier::populateViewSpecs
+  std::array<v15::VirtualViewSpec, v15::VirtualCameraRectifier::kNumViews> views{};
+  std::array<v15::VirtViewSpecGpu, v15::VirtualCameraRectifier::kNumViews> gpuSpecs{};
+  const Mat4 rCal = Mat4::rotX(0.01f) * Mat4::rotZ(-0.01f);
+  v15::VirtualCameraRectifier::populateViewSpecs(
+    cfg, kCybercabBinnedCamW, kCybercabBinnedCamH, rCal, views, &gpuSpecs);
+
+  // Warm RoadGaussianSoA
+  v15::RoadGaussianSoA soa;
+  soa.packRoadBlocking(perc.v15Gaussians);
+
+  // Warm TraceLogger file buffer
+  const std::string tmpPath = "/tmp/cybercab_zero_alloc_logger.jsonl";
+  TraceLogger logger;
+  ASSERT_TRUE(logger.open(tmpPath));
+  logger.logFrame(0, 0.0f, cfg, ego, cmd, perc, world.lastContact());
+
+  size_t auxAllocs = 0u;
+  {
+    HotAllocScope guard;
+    for (int i = 1; i <= 10; ++i) {
+      runProfStep();
+      v15::VirtualCameraRectifier::populateViewSpecs(
+        cfg, kCybercabBinnedCamW, kCybercabBinnedCamH, rCal, views, &gpuSpecs);
+      soa.packRoadBlocking(perc.v15Gaussians);
+      (void)soa.queryOccupancyProb({ego.pos.x + kHotLeadX, kCarHe.y, ego.pos.z}, 0.5f);
+      logger.logFrame(i, static_cast<float>(i) * 0.02f, cfg, ego, cmd, perc,
+                      world.lastContact());
+    }
+    auxAllocs = gHotAllocCount;
+  }
+
+  logger.close();
+  std::filesystem::remove(tmpPath);
+  bufB.destroy();
+  bufA.destroy();
+  profiler.destroy();
+  RecordProperty("aux_hot_path_alloc_count", std::to_string(auxAllocs));
+  EXPECT_EQ(auxAllocs, kZeroAllocs);
 }
 }  // namespace
 }  // namespace cybercab
