@@ -49,19 +49,48 @@ struct CameraSpec {
     Vec3 uiColor{0.22f, 0.74f, 0.97f};
     bool soiled = false;    // Ground-truth simulation injection flag
 
+    static CameraIntrinsics computeIntrinsics(float hfovDeg, int width, int height) {
+      CameraIntrinsics out;
+      out.width = width;
+      out.height = height;
+      const float aspect = static_cast<float>(width) / static_cast<float>(height);
+      out.hfovRad = degToRad(hfovDeg);
+      const float halfTanH = std::tan(out.hfovRad * 0.5f);
+      out.vfovRad = 2.0f * std::atan(halfTanH / aspect);
+      out.vfovDeg = radToDeg(out.vfovRad);
+      out.fx = static_cast<float>(width) / (2.0f * halfTanH);
+      out.fy = static_cast<float>(height) / (2.0f * std::tan(out.vfovRad * 0.5f));
+      out.cx = static_cast<float>(width) * 0.5f;
+      out.cy = static_cast<float>(height) * 0.5f;
+      return out;
+    }
+
+    static Mat4 computeExtrinsicEgoFromCamISO(const Vec3& posIso, const Vec3& rpyDeg) {
+      Mat4 B0{};
+      B0.at(1, 0) = -1.0f;
+      B0.at(2, 1) = -1.0f;
+      B0.at(0, 2) = 1.0f;
+      B0.at(3, 3) = 1.0f;
+      const float r = degToRad(rpyDeg.x);
+      const float p = degToRad(rpyDeg.y);
+      const float y = degToRad(rpyDeg.z);
+      const Mat4 R = Mat4::rotZ(y) * Mat4::rotY(-p) * Mat4::rotX(r) * B0;
+      return Mat4::translation(posIso) * R;
+    }
+
+    static Mat4 computeExtrinsicVehicleLocalFromCam(const Vec3& posIso,
+                                                   const Vec3& rpyDeg) {
+      const Mat4 T_ego_cam = computeExtrinsicEgoFromCamISO(posIso, rpyDeg);
+      Mat4 M{};
+      M.at(0, 1) = 1.0f;
+      M.at(1, 2) = 1.0f;
+      M.at(2, 0) = 1.0f;
+      M.at(3, 3) = 1.0f;
+      return M * T_ego_cam;
+    }
+
     CameraIntrinsics intrinsics(int width, int height) const {
-        CameraIntrinsics out;
-        out.width = width;
-        out.height = height;
-        float aspect = static_cast<float>(width) / static_cast<float>(height);
-        out.hfovRad = degToRad(hfovDeg);
-        out.vfovRad = 2.0f * std::atan(std::tan(out.hfovRad * 0.5f) / aspect);
-        out.vfovDeg = radToDeg(out.vfovRad);
-        out.fx = static_cast<float>(width) / (2.0f * std::tan(out.hfovRad * 0.5f));
-        out.fy = static_cast<float>(height) / (2.0f * std::tan(out.vfovRad * 0.5f));
-        out.cx = static_cast<float>(width) * 0.5f;
-        out.cy = static_cast<float>(height) * 0.5f;
-        return out;
+      return computeIntrinsics(hfovDeg, width, height);
     }
 
     // Pinhole render overscan so Brown-Conrady barrel distortion fills the image (single source of truth).
@@ -72,21 +101,7 @@ struct CameraSpec {
     // Extrinsic T_{ego <- cam} in ISO 8855 Ego frame (X fwd, Y left, Z up)
     // to CV Camera frame (X right, Y down, Z fwd).
     Mat4 extrinsicEgoFromCamISO() const {
-        Mat4 B0{};
-        // col 0: cam +X (right) = -Y_ego
-        B0.at(1, 0) = -1.0f;
-        // col 1: cam +Y (down) = -Z_ego
-        B0.at(2, 1) = -1.0f;
-        // col 2: cam +Z (fwd) = +X_ego
-        B0.at(0, 2) = 1.0f;
-        B0.at(3, 3) = 1.0f;
-
-        float r = degToRad(rpyDeg.x);
-        float p = degToRad(rpyDeg.y);
-        float y = degToRad(rpyDeg.z);
-        // Positive yaw turns left (+Z_ego), negative pitch tilts nose down (-(-pitch) around +Y_ego)
-        Mat4 R = Mat4::rotZ(y) * Mat4::rotY(-p) * Mat4::rotX(r) * B0;
-        return Mat4::translation(posIso) * R;
+      return computeExtrinsicEgoFromCamISO(posIso, rpyDeg);
     }
 
     Mat4 extrinsicCamFromEgoISO() const {
@@ -95,14 +110,7 @@ struct CameraSpec {
 
     // Extrinsic T_{vehLocal <- cam} where Vehicle Local is (+X left, +Y up, +Z fwd).
     Mat4 extrinsicVehicleLocalFromCam() const {
-        Mat4 T_ego_cam = extrinsicEgoFromCamISO();
-        // P_local = M_local_from_ego * P_ego, where local = (ego.y, ego.z, ego.x)
-        Mat4 M{};
-        M.at(0, 1) = 1.0f; // local X = ego Y
-        M.at(1, 2) = 1.0f; // local Y = ego Z
-        M.at(2, 0) = 1.0f; // local Z = ego X
-        M.at(3, 3) = 1.0f;
-        return M * T_ego_cam;
+      return computeExtrinsicVehicleLocalFromCam(posIso, rpyDeg);
     }
 };
 
