@@ -153,8 +153,17 @@ float GaussianWorldModel::queryOccupancyProb(
   const float grow = 1.0f + kDynScaleGrowthPerSec * t;
   double emptyProb = 1.0;
   for (const auto& g : gaussians) {
+    if (!std::isfinite(g.meanOpacity.x) || !std::isfinite(g.meanOpacity.y) ||
+        !std::isfinite(g.meanOpacity.z) || !std::isfinite(g.meanOpacity.w) ||
+        !std::isfinite(g.scaleSem.x) || !std::isfinite(g.scaleSem.y) ||
+        !std::isfinite(g.scaleSem.z) || !std::isfinite(g.velYaw.x) ||
+        !std::isfinite(g.velYaw.y) || !std::isfinite(g.velYaw.z)) {
+      continue;
+    }
     if (roadBlockingOnly) {
-      const int sem = static_cast<int>(std::lround(g.scaleSem.w));
+      const int sem = std::isfinite(g.scaleSem.w)
+        ? static_cast<int>(std::lround(g.scaleSem.w))
+        : 0;
       const bool roadSem =
         (sem == static_cast<int>(SemanticClass::Vehicle) ||
          sem == static_cast<int>(SemanticClass::Pedestrian));

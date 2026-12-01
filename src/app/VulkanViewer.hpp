@@ -172,9 +172,12 @@ private:
     std::vector<PanelBounds> uiPanelsScratch_;
 
     VkSemaphore imageAvailSem_ = VK_NULL_HANDLE;
-    VkSemaphore renderDoneSem_ = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> renderDoneSems_;
     VkFence inFlightFence_ = VK_NULL_HANDLE;
     VkCommandBuffer frameCmd_ = VK_NULL_HANDLE;
+    uint32_t uploadedDynIdxCount_ = 0;
+    uint32_t uploadedVoxelIdxCount_ = 0;
+    uint32_t uploadedLineVertCount_ = 0;
 
     // Orbit camera state
     float orbitYaw_ = 0.0f;

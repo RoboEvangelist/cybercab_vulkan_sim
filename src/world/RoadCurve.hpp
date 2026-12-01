@@ -16,10 +16,11 @@ public:
 
     Vec3 evaluateRaw(float t) const {
         if (ctrl_.empty()) return {};
+        if (!std::isfinite(t)) t = 0.0f;
         const int n = static_cast<int>(ctrl_.size());
         float u = t - std::floor(t);
         float p = u * static_cast<float>(n);
-        int idx = static_cast<int>(std::floor(p)) % n;
+        int idx = ((static_cast<int>(std::floor(p)) % n) + n) % n;
         float weight = p - std::floor(p);
 
         const Vec3& p0 = ctrl_[(idx - 1 + n) % n];
@@ -51,6 +52,7 @@ public:
 
     Vec3 getPointAt(float u) const {
         if (arcU_.empty()) return {};
+        if (!std::isfinite(u)) u = 0.0f;
         float uu = u - std::floor(u);
         float targetLen = uu * totalLength_;
         // Binary search arc table

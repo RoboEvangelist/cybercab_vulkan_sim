@@ -341,16 +341,17 @@ void WorldEngine::resetTrafficAndPedestrians() {
 }
 
 void WorldEngine::resetEgo() {
-    ego_ = EgoState{};
-    ego_.pos = {-38.0f, 0.0f, kLoopHalfZ + 1.9f};
-    ego_.yaw = kPi * 0.5f;
-    ego_.speed = 8.5f;
-    ego_.hx = cfg_.egoHx;
-    ego_.hy = cfg_.egoHy;
-    ego_.hz = cfg_.egoHz;
-    ego_.centerOffsetForward = cfg_.egoCenterOffsetFwd;
-    ego_.currentLateralOffset = -1.9f;
-    ego_.loopProgressU = 0.03f;
+  ego_ = EgoState{};
+  ego_.behaviorState.reserve(32u);
+  ego_.pos = {-38.0f, 0.0f, kLoopHalfZ + 1.9f};
+  ego_.yaw = kPi * 0.5f;
+  ego_.speed = 8.5f;
+  ego_.hx = cfg_.egoHx;
+  ego_.hy = cfg_.egoHy;
+  ego_.hz = cfg_.egoHz;
+  ego_.centerOffsetForward = cfg_.egoCenterOffsetFwd;
+  ego_.currentLateralOffset = -1.9f;
+  ego_.loopProgressU = 0.03f;
 }
 
 void WorldEngine::reset() {
@@ -428,6 +429,7 @@ std::vector<OBB> WorldEngine::allGroundTruthOBBs() const {
 float WorldEngine::findClosestLoopU(const Vec3& pos) const {
     float bestU = ego_.loopProgressU;
     float bestDistSq = std::numeric_limits<float>::infinity();
+    int bestLocalIdx = 0;
     for (int i = -25; i <= 25; ++i) {
         float u = std::fmod(ego_.loopProgressU + static_cast<float>(i) * 0.004f, 1.0f);
         if (u < 0.0f) u += 1.0f;
@@ -436,9 +438,10 @@ float WorldEngine::findClosestLoopU(const Vec3& pos) const {
         if (dSq < bestDistSq) {
             bestDistSq = dSq;
             bestU = u;
+            bestLocalIdx = i;
         }
     }
-    if (bestDistSq > 144.0f) {
+    if (bestDistSq > 144.0f || bestLocalIdx == -25 || bestLocalIdx == 25) {
         for (int i = 0; i < 120; ++i) {
             float u = static_cast<float>(i) / 120.0f;
             Vec3 pt = centerline_.getPointAt(u);
@@ -525,7 +528,7 @@ bool WorldEngine::resolvePedestrianVsVehicleOBB(Pedestrian& ped, const OBB& vehO
         ped.vx += -worldNormZ * tangSign * 1.1f;
         ped.vz += worldNormX * tangSign * 1.1f;
 
-        if (egoIfVehicle && egoIfVehicle->speed > 0.2f) {
+        if (egoIfVehicle && std::abs(egoIfVehicle->speed) > 0.2f) {
             egoIfVehicle->speed = 0.0f;
             egoIfVehicle->accel = -8.5f;
             egoIfVehicle->pitchRate += 0.18f;
@@ -638,6 +641,7 @@ void WorldEngine::stepMultiBodyCollisionSolver() {
             ego_.pos.z += hit.normal.y * (hit.overlap * 0.7f + 0.03f);
             veh.pos.x -= hit.normal.x * (hit.overlap * 0.3f);
             veh.pos.z -= hit.normal.y * (hit.overlap * 0.3f);
+            veh.u = findClosestLoopU(veh.pos);
 
             ego_.speed *= 0.15f;
             veh.speed *= 0.2f;
@@ -883,8 +887,6 @@ void WorldEngine::stepAgents(float dt) {
         p.x += p.vx * dt;
         p.z += p.vz * dt;
 
-        resolvePedestrianVsVehicleOBB(p, egoOBB, &ego_);
-
         float actualSpd = std::hypot(p.vx, p.vz);
         if (actualSpd > 0.12f) {
             p.yaw = std::atan2(p.vx, p.vz);
@@ -907,94 +909,115 @@ void WorldEngine::stepAgents(float dt) {
 }
 
 void WorldEngine::stepEgoAndPhysics(float dt, const PlannerCommand& cmd, const ManualInput& manual) {
-    ego_.rssSafeDist = cmd.rssSafeDist;
-    ego_.minObstacleDist = cmd.minObstacleDist;
-    ego_.aebActive = cmd.aebActive;
-    ego_.behaviorState = cmd.behaviorState;
-    if (cfg_.isV15()) ego_.gear = cmd.gear;
+  if (!std::isfinite(dt) || dt <= 0.0f) return;
+  const float safeDt = std::min(dt, 0.25f);
+  ego_.rssSafeDist = cmd.rssSafeDist;
+  ego_.minObstacleDist = cmd.minObstacleDist;
+  ego_.aebActive = cmd.aebActive;
+  if (ego_.behaviorState.capacity() < 32u) ego_.behaviorState.reserve(32u);
+  ego_.behaviorState.assign(cmd.behaviorState.data(), cmd.behaviorState.size());
+  ego_.gear = (cfg_.isV15() && cfg_.driveMode != "manual") ? cmd.gear : 1;
 
-    if (ego_.collisionHoldTimer > 0.0f) {
-        ego_.collisionHoldTimer = std::max(0.0f, ego_.collisionHoldTimer - dt);
-    }
+  if (ego_.collisionHoldTimer > 0.0f) {
+    ego_.collisionHoldTimer = std::max(0.0f, ego_.collisionHoldTimer - safeDt);
+  }
 
-    if (ego_.aebActive) {
-        ego_.accel = -cfg_.rssABrakeAebMs2;
-        ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * dt);
-    } else if (cfg_.isV15() && cmd.gear < 0 && cfg_.driveMode != "manual") {
-        ego_.steerAngle = lerpf(ego_.steerAngle, 0.0f, clampf(8.0f * dt, 0.0f, 1.0f));
-        if (ego_.speed > 0.2f) {
-            ego_.accel = -5.5f;
-            ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * dt);
-        } else {
-            const float revTarget = clampf(cmd.targetSpeed, -2.2f, 0.0f);
-            ego_.accel = clampf((revTarget - ego_.speed) * 2.5f, -3.5f, 3.0f);
-            ego_.speed = clampf(ego_.speed + ego_.accel * dt, -2.2f, 0.0f);
+  auto applySteerControl = [&]() {
+    if (cfg_.driveMode == "manual") {
+      float targetSteer = 0.0f;
+      if (manual.left) targetSteer += 0.40f;
+      if (manual.right) targetSteer -= 0.40f;
+      ego_.steerAngle = lerpf(ego_.steerAngle, targetSteer, clampf(8.5f * safeDt, 0.0f, 1.0f));
+    } else if (cmd.optimalTrajectory.size() > 4) {
+      Vec3 targetPt = cmd.optimalTrajectory.back();
+      if (cfg_.isV15()) {
+        const float wantLd = clampf(ego_.speed * 0.42f + 2.4f, 3.2f, 5.8f);
+        for (size_t i = 1; i < cmd.optimalTrajectory.size(); ++i) {
+          const Vec3& p = cmd.optimalTrajectory[i];
+          if (std::hypot(p.x - ego_.pos.x, p.z - ego_.pos.z) >= wantLd) {
+            targetPt = p;
+            break;
+          }
         }
-    } else if (cfg_.driveMode == "manual") {
-        float throttle = 0.0f;
-        if (manual.forward) throttle += 4.5f;
-        if (manual.backward) throttle -= 7.5f;
-        if (!manual.forward && !manual.backward) throttle = -ego_.speed * 0.45f;
-        ego_.accel = throttle;
-        ego_.speed = clampf(ego_.speed + ego_.accel * dt, 0.0f, 18.0f);
+      } else {
+        const int lookIdx = std::min(
+          static_cast<int>(cmd.optimalTrajectory.size()) - 1,
+          std::max(4, static_cast<int>(std::round(ego_.speed * 0.72f + 4.0f))));
+        targetPt = cmd.optimalTrajectory[lookIdx];
+      }
+      const float dx = targetPt.x - ego_.pos.x;
+      const float dz = targetPt.z - ego_.pos.z;
+      const float targetYaw = std::atan2(dx, dz);
+      const float alpha = wrapAngle(targetYaw - ego_.yaw);
+      const float ld = std::max(cfg_.isV15() ? 2.4f : 3.4f, std::hypot(dx, dz));
+      const float rawSteer = std::atan2(2.0f * cfg_.wheelbaseM * std::sin(alpha), ld);
+      const float clampedSteer = clampf(rawSteer, -cfg_.maxSteerRad, cfg_.maxSteerRad);
+      ego_.steerAngle = lerpf(ego_.steerAngle, clampedSteer,
+                              clampf((cfg_.isV15() ? 11.5f : 9.5f) * safeDt, 0.0f, 1.0f));
+    }
+  };
 
-        float targetSteer = 0.0f;
-        if (manual.left) targetSteer += 0.40f;
-        if (manual.right) targetSteer -= 0.40f;
-        ego_.steerAngle = lerpf(ego_.steerAngle, targetSteer, clampf(8.5f * dt, 0.0f, 1.0f));
+  if (ego_.aebActive) {
+    ego_.steerAngle = lerpf(ego_.steerAngle, 0.0f, clampf(6.0f * safeDt, 0.0f, 1.0f));
+    if (ego_.speed >= 0.0f) {
+      ego_.accel = -cfg_.rssABrakeAebMs2;
+      ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * safeDt);
     } else {
-        if (cmd.optimalTrajectory.size() > 4) {
-            Vec3 targetPt = cmd.optimalTrajectory.back();
-            if (cfg_.isV15()) {
-                const float wantLd = clampf(ego_.speed * 0.42f + 2.4f, 3.2f, 5.8f);
-                for (size_t i = 1; i < cmd.optimalTrajectory.size(); ++i) {
-                    const Vec3& p = cmd.optimalTrajectory[i];
-                    if (std::hypot(p.x - ego_.pos.x, p.z - ego_.pos.z) >= wantLd) { targetPt = p; break; }
-                }
-            } else {
-                int lookIdx = std::min(static_cast<int>(cmd.optimalTrajectory.size()) - 1,
-                                       std::max(4, static_cast<int>(std::round(ego_.speed * 0.72f + 4.0f))));
-                targetPt = cmd.optimalTrajectory[lookIdx];
-            }
-            float dx = targetPt.x - ego_.pos.x;
-            float dz = targetPt.z - ego_.pos.z;
-            float targetYaw = std::atan2(dx, dz);
-            float alpha = wrapAngle(targetYaw - ego_.yaw);
-            float ld = std::max(cfg_.isV15() ? 2.4f : 3.4f, std::hypot(dx, dz));
-            float rawSteer = std::atan2(2.0f * cfg_.wheelbaseM * std::sin(alpha), ld);
-            float clampedSteer = clampf(rawSteer, -cfg_.maxSteerRad, cfg_.maxSteerRad);
-            ego_.steerAngle = lerpf(ego_.steerAngle, clampedSteer, clampf((cfg_.isV15() ? 11.5f : 9.5f) * dt, 0.0f, 1.0f));
-        }
-
-        float speedErr = cmd.targetSpeed - ego_.speed;
-        float maxBrake = (ego_.behaviorState == "YIELDING_PEDESTRIAN") ? -7.2f : -5.8f;
-        float rawAccel = clampf(speedErr * 2.1f, maxBrake, 2.8f);
-        ego_.accel = lerpf(ego_.accel, rawAccel, clampf(8.0f * dt, 0.0f, 1.0f));
-        if (cfg_.isV15() && ego_.speed < -0.02f) {
-            ego_.accel = 4.5f;
-            ego_.speed = std::min(0.0f, ego_.speed + ego_.accel * dt);
-        } else {
-            ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * dt);
-        }
+      ego_.accel = cfg_.rssABrakeAebMs2;
+      ego_.speed = std::min(0.0f, ego_.speed + ego_.accel * safeDt);
     }
+  } else if (cfg_.isV15() && cmd.gear < 0 && cfg_.driveMode != "manual") {
+    ego_.steerAngle = lerpf(ego_.steerAngle, 0.0f, clampf(8.0f * safeDt, 0.0f, 1.0f));
+    if (ego_.speed > 0.2f) {
+      ego_.accel = -5.5f;
+      ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * safeDt);
+    } else {
+      const float revTarget = clampf(cmd.targetSpeed, -2.2f, 0.0f);
+      ego_.accel = clampf((revTarget - ego_.speed) * 2.5f, -3.5f, 3.0f);
+      ego_.speed = clampf(ego_.speed + ego_.accel * safeDt, -2.2f, 0.0f);
+    }
+  } else if (cfg_.driveMode == "manual") {
+    float throttle = 0.0f;
+    if (manual.forward) throttle += 4.5f;
+    if (manual.backward) throttle -= 7.5f;
+    if (!manual.forward && !manual.backward) throttle = -ego_.speed * 0.45f;
+    ego_.accel = throttle;
+    ego_.speed = clampf(ego_.speed + ego_.accel * safeDt, 0.0f, 18.0f);
+    applySteerControl();
+  } else {
+    applySteerControl();
+    const float speedErr = cmd.targetSpeed - ego_.speed;
+    const float maxBrake = (ego_.behaviorState == "YIELDING_PEDESTRIAN") ? -7.2f : -5.8f;
+    const float rawAccel = clampf(speedErr * 2.1f, maxBrake, 2.8f);
+    ego_.accel = lerpf(ego_.accel, rawAccel, clampf(8.0f * safeDt, 0.0f, 1.0f));
+    if (cfg_.isV15() && ego_.speed < -0.02f) {
+      ego_.accel = 4.5f;
+      ego_.speed = std::min(0.0f, ego_.speed + ego_.accel * safeDt);
+    } else {
+      ego_.speed = std::max(0.0f, ego_.speed + ego_.accel * safeDt);
+    }
+  }
 
-    ego_.yawRate = (ego_.speed / cfg_.wheelbaseM) * std::tan(ego_.steerAngle);
-    ego_.yaw = wrapAngle(ego_.yaw + ego_.yawRate * dt);
-    ego_.pos.x += std::sin(ego_.yaw) * ego_.speed * dt;
-    ego_.pos.z += std::cos(ego_.yaw) * ego_.speed * dt;
-    ego_.wheelSpin += (ego_.speed / 0.36f) * dt;
+  ego_.yawRate = (ego_.speed / cfg_.wheelbaseM) * std::tan(ego_.steerAngle);
+  ego_.yaw = wrapAngle(ego_.yaw + ego_.yawRate * safeDt);
+  ego_.pos.x += std::sin(ego_.yaw) * ego_.speed * safeDt;
+  ego_.pos.z += std::cos(ego_.yaw) * ego_.speed * safeDt;
+  ego_.wheelSpin += (ego_.speed / 0.36f) * safeDt;
 
-    float latAccel = ego_.speed * ego_.yawRate;
-    float targetPitch = clampf(-ego_.accel * 0.0085f, -0.065f, 0.065f);
-    float targetRoll = clampf(latAccel * 0.0095f, -0.07f, 0.07f);
+  const float latAccel = ego_.speed * ego_.yawRate;
+  const float targetPitch = clampf(-ego_.accel * 0.0085f, -0.065f, 0.065f);
+  const float targetRoll = clampf(latAccel * 0.0095f, -0.07f, 0.07f);
 
-    float pitchAcc = cfg_.suspensionKSpring * (targetPitch - ego_.pitch) - cfg_.suspensionCDamper * ego_.pitchRate;
-    float rollAcc = cfg_.suspensionKSpring * (targetRoll - ego_.roll) - cfg_.suspensionCDamper * ego_.rollRate;
-
-    ego_.pitchRate += pitchAcc * dt;
-    ego_.pitch += ego_.pitchRate * dt;
-    ego_.rollRate += rollAcc * dt;
-    ego_.roll += ego_.rollRate * dt;
+  const int suspSubSteps = std::max(1, static_cast<int>(std::ceil(safeDt / 0.030f)));
+  const float subDt = safeDt / static_cast<float>(suspSubSteps);
+  for (int s = 0; s < suspSubSteps; ++s) {
+    const float pitchAcc = cfg_.suspensionKSpring * (targetPitch - ego_.pitch) - cfg_.suspensionCDamper * ego_.pitchRate;
+    const float rollAcc = cfg_.suspensionKSpring * (targetRoll - ego_.roll) - cfg_.suspensionCDamper * ego_.rollRate;
+    ego_.pitchRate = clampf(ego_.pitchRate + pitchAcc * subDt, -2.5f, 2.5f);
+    ego_.pitch = clampf(ego_.pitch + ego_.pitchRate * subDt, -0.25f, 0.25f);
+    ego_.rollRate = clampf(ego_.rollRate + rollAcc * subDt, -2.5f, 2.5f);
+    ego_.roll = clampf(ego_.roll + ego_.rollRate * subDt, -0.25f, 0.25f);
+  }
 
     stepMultiBodyCollisionSolver();
 
@@ -1034,7 +1057,7 @@ void WorldEngine::triggerOccludedDartOut() {
 
     Vec3 tPt = laneCurves_[0].getPointAt(truck.u);
     Vec3 tTan = laneCurves_[0].getTangentAt(truck.u);
-    Vec3 tLeft{-tTan.z, 0.0f, tTan.x};
+    Vec3 tLeft{tTan.z, 0.0f, -tTan.x};
     truck.pos = tPt;
     truck.yaw = std::atan2(tTan.x, tTan.z);
     truck.vx = 0.0f;
@@ -1079,7 +1102,10 @@ void WorldEngine::triggerEmergencySiren() {
 
 void WorldEngine::setForcedRedSignal(bool forcedRed) {
     forcedRed_ = forcedRed;
-    if (forcedRed) signalPhase_ = SignalPhase::Red;
+    if (forcedRed) {
+        splitSignalActive_ = false;
+        signalPhase_ = SignalPhase::Red;
+    }
 }
 
 void WorldEngine::setSplitSignalPhase(SignalPhase lane0Phase,

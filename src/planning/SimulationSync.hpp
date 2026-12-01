@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 namespace cybercab {
 
@@ -38,10 +39,14 @@ struct SimulationSyncClock {
     template <typename PerceiveFn, typename PhysicsStepFn>
     int stepFrame(float rawDt, float dtControl, float maxFrameDt,
                   PerceiveFn&& onPerceive, PhysicsStepFn&& onAdvancePhysics) {
-        accumSec += std::min(std::max(0.0f, rawDt), maxFrameDt);
+        if (!std::isfinite(dtControl) || dtControl < 1e-4f) return 0;
+        const float safeMax = std::isfinite(maxFrameDt) ? std::max(0.0f, maxFrameDt) : 0.0f;
+        const float safeRaw = std::isfinite(rawDt) ? std::min(std::max(0.0f, rawDt), safeMax) : 0.0f;
+        accumSec += safeRaw;
         int executedSteps = 0;
         bool ranPerception = false;
-        while (accumSec + 1e-6f >= dtControl) {
+        constexpr int kMaxSubStepsPerFrame = 256;
+        while (accumSec + 1e-6f >= dtControl && executedSteps < kMaxSubStepsPerFrame) {
             if (!ranPerception) {
                 const float pDt = perceptionDt(dtControl);
                 onPerceive(simTimeSec, pDt);

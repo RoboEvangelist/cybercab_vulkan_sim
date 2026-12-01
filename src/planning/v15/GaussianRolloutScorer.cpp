@@ -143,7 +143,7 @@ void evaluateCorridorGaussians(
   const std::vector<V15Gaussian3D>& gaussians, const std::vector<Vec3>& corrPts,
   const std::vector<float>& corrArc, float rssDist, const EgoState& ego,
   const V15PolicyConfig& p, float& ioMinObsDist, float& ioDesiredSpeed,
-  bool& ioAeb, std::string& ioBehavior) {
+  bool& ioAeb, const char*& ioBehavior) {
   if (gaussians.empty() || corrPts.size() < 2u ||
       corrPts.size() != corrArc.size()) return;
   const float sinEgo = std::sin(ego.yaw), cosEgo = std::cos(ego.yaw);
@@ -151,16 +151,31 @@ void evaluateCorridorGaussians(
   float minProbFwd = kUnboundedGapM;
   CorridorHitClass hit{};
   for (size_t i = 1; i < corrPts.size(); ++i) {
-    const float sD = corrArc[i];
-    if (sD < kMinCorrScanS || sD > rssDist + kCorridorWarnExtraM) continue;
-    const Vec3 samplePt{corrPts[i].x, kCorridorSampleHeightM, corrPts[i].z};
-    const float tPred = std::min(kMaxPredHorizSec, sD / scanSpd);
-    if (queryGaussianFieldProb(gaussians, samplePt, tPred) >=
-        p.gaussianSafetyStopProb) {
-      minProbFwd = std::min(minProbFwd, sD);
-      hit = classifyCorridorHit(gaussians, samplePt, tPred, sinEgo, cosEgo);
-      break;
+    const Vec3 seg = corrPts[i] - corrPts[i - 1];
+    const float segLen = std::max(kFiniteDiffEps, std::hypot(seg.x, seg.z));
+    const Vec3 latVec{seg.z / segLen, 0.0f, -seg.x / segLen};
+    const float latOff = 0.55f * ego.hx;
+    bool hitHere = false;
+    for (int sub = 0; sub < 2 && !hitHere; ++sub) {
+      const float frac = (sub == 0) ? 0.5f : 1.0f;
+      const float sD = (sub == 0) ? 0.5f * (corrArc[i - 1] + corrArc[i]) : corrArc[i];
+      if (sD < kMinCorrScanS || sD > rssDist + kCorridorWarnExtraM) continue;
+      const Vec3 ctr = corrPts[i - 1] + seg * frac;
+      const float tPred = std::min(kMaxPredHorizSec, sD / scanSpd);
+      for (const float lSign : {0.0f, -1.0f, 1.0f}) {
+        const Vec3 samplePt{
+          ctr.x + latVec.x * (lSign * latOff), kCorridorSampleHeightM,
+          ctr.z + latVec.z * (lSign * latOff)};
+        if (queryGaussianFieldProb(gaussians, samplePt, tPred) >=
+            p.gaussianSafetyStopProb) {
+          minProbFwd = std::min(minProbFwd, sD);
+          hit = classifyCorridorHit(gaussians, samplePt, tPred, sinEgo, cosEgo);
+          hitHere = true;
+          break;
+        }
+      }
     }
+    if (hitHere) break;
   }
   if (minProbFwd >= kFoundGapSentinelM) return;
 
@@ -173,8 +188,11 @@ void evaluateCorridorGaussians(
         ioDesiredSpeed = std::min(ioDesiredSpeed, hit.leadSpeedMs);
       } else {
         ioDesiredSpeed = 0.0f;
-        if (minProbFwd <= rssDist * kCloseGaussAebFrac &&
-            ego.speed > hit.leadSpeedMs + p.aebRelSpeedMinMs) ioAeb = true;
+        if ((minProbFwd <= rssDist * kCloseGaussAebFrac &&
+             ego.speed > hit.leadSpeedMs + p.aebRelSpeedMinMs) ||
+            (minProbFwd < p.minHardAebDistM && ego.speed > 0.15f)) {
+          ioAeb = true;
+        }
       }
     } else {
       const float gap = std::max(0.0f, minProbFwd - rssDist);
@@ -194,6 +212,23 @@ void evaluateCorridorGaussians(
     const float ramp =
       std::max(0.0f, minProbFwd - rssDist) * kStaticGaussRampGain;
     ioDesiredSpeed = std::min(ioDesiredSpeed, ramp);
+  }
+}
+
+void evaluateCorridorGaussians(
+  const std::vector<V15Gaussian3D>& gaussians, const std::vector<Vec3>& corrPts,
+  const std::vector<float>& corrArc, float rssDist, const EgoState& ego,
+  const V15PolicyConfig& p, float& ioMinObsDist, float& ioDesiredSpeed,
+  bool& ioAeb, std::string& ioBehavior) {
+  const char* orig = ioBehavior.c_str();
+  const char* beh = orig;
+  evaluateCorridorGaussians(gaussians, corrPts, corrArc, rssDist, ego, p,
+                            ioMinObsDist, ioDesiredSpeed, ioAeb, beh);
+  if (beh != orig) {
+    if (ioBehavior.capacity() < 32u) {
+      ioBehavior.reserve(32u);
+    }
+    ioBehavior.assign(beh);
   }
 }
 }  // namespace cybercab::v15

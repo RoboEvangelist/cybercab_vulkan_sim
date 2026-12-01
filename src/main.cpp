@@ -177,9 +177,6 @@ int main(int argc, char** argv) {
                     },
                     [&](int tickIdx, float simTime, float tickDt) {
                         planner.plan(world, percOut, planCmd);
-                        if (tracer.isOpen()) {
-                            tracer.logFrame(tickIdx, simTime, cfg, world.ego(), planCmd, percOut, world.lastContact());
-                        }
                         if (!args.dumpDir.empty() && (tickIdx == 0 || tickIdx == args.steps / 2 || tickIdx == args.steps - 1)) {
                             char ppmName[256];
                             std::snprintf(ppmName, sizeof(ppmName), "%s/cam_grid_step_%04d.ppm", args.dumpDir.c_str(), tickIdx);
@@ -187,6 +184,9 @@ int main(int argc, char** argv) {
                         }
                         world.stepAgents(tickDt);
                         world.stepEgoAndPhysics(tickDt, planCmd, cybercab::ManualInput{});
+                        if (tracer.isOpen()) {
+                            tracer.logFrame(tickIdx, simTime, cfg, world.ego(), planCmd, percOut, world.lastContact());
+                        }
                     });
 
                 if (step % 20 == 0 || step == args.steps - 1) {
@@ -248,16 +248,17 @@ int main(int argc, char** argv) {
                 },
                 [&](int tickIdx, float simTime, float tickDt) {
                     planner.plan(world, percOut, planCmd);
+                    world.stepAgents(tickDt);
+                    world.stepEgoAndPhysics(tickDt, planCmd, manual);
                     if (tracer.isOpen()) {
                         tracer.logFrame(tickIdx, simTime, cfg, world.ego(), planCmd, percOut, world.lastContact());
                     }
-                    world.stepAgents(tickDt);
-                    world.stepEgoAndPhysics(tickDt, planCmd, manual);
                 });
 
             viewer.renderFrame(cfg, world, rig, percOut, planCmd, toggles, toastMsg);
         }
 
+        if (ctx.device() != VK_NULL_HANDLE) vkDeviceWaitIdle(ctx.device());
         profiler.destroy();
         perception.destroy();
         rig.destroy();

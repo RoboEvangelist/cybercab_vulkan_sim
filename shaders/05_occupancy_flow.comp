@@ -206,19 +206,23 @@ void main() {
     // Dense BEV visual semantic classification
     const bool sigPillarCol = (fSig > f1.x && fSig >= f1.y && f2.w > 0.12);
     const float occGate = sigPillarCol ? pc.occThresh : max(pc.occThresh, 0.46);
-    if (visualOcc > occGate && wy < 3.5 && (zScore > 0.15 || (sigPillarCol && zScore > 0.09))) {
-        newConf = max(newConf, clamp(visualOcc * 1.15, 0.35, 0.95));
+    if (visualOcc > occGate && wy <= pc.maxZ && (zScore > 0.15 || (sigPillarCol && zScore > 0.09))) {
         const bool tallVehPillar = (f1.x > 0.14 && (zResp.w > 0.16 || zResp.z > 0.22)) || (f1.x > 0.22 && zResp.y > 0.20);
+        uint visSem = 0u;
         if (f1.y > f1.x * 1.08 + 0.02 && f1.y > fSig && wy <= 1.9 && !tallVehPillar) {
-            sem = 2u; // Pedestrian
+            visSem = 2u; // Pedestrian
         } else if (fSig > f1.x && fSig >= f1.y && ((wy >= 0.35 && f2.w > 0.08) || wy > 1.2)) {
-            sem = 3u; // Signal / Sign / Pole
+            visSem = 3u; // Signal / Sign / Pole
         } else if (wy > 3.2 && zResp.w > zResp.x * 1.4 && f1.x < 0.25) {
-            sem = 5u; // Overhang
+            visSem = 5u; // Overhang
         } else if (f1.x > 0.25 && wy < (tallVehPillar ? 3.2 : 2.5)) {
-            sem = 1u; // Vehicle
-        } else if (wy > 0.9) {
-            sem = 4u; // Static structure
+            visSem = 1u; // Vehicle
+        } else if (wy > 0.35) {
+            visSem = 4u; // Static structure / open-set road barrier
+        }
+        if (visSem != 0u) {
+            sem = visSem;
+            newConf = max(newConf, clamp(visualOcc * 1.15, 0.35, 0.95));
         }
     }
 

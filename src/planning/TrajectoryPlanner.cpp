@@ -1,7 +1,9 @@
 #include "planning/TrajectoryPlanner.hpp"
 #include "planning/RssCorridor.hpp"
+#include "planning/SafetyCommon.hpp"
 #include "planning/sota/WorldModelGuidance.hpp"
 #include "planning/v15/AutoregressivePolicy.hpp"
+#include "planning/v15/StaticVoxelGuard.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -33,15 +35,11 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
         v15::AutoregressivePolicy::plan(cfg_, world, perc, cmd);
         return;
     }
-    const EgoState& ego = world.ego();
-    const auto& centerline = world.centerline();
-    const float totalLoopLen = centerline.getLength();
-    const float loopU = world.findClosestLoopU(ego.pos);
-
-    const Vec3 curCenter = centerline.getPointAt(loopU);
-    const Vec3 curTan = centerline.getTangentAt(loopU);
-    const Vec3 curLeft{curTan.z, 0.0f, -curTan.x};
-    const float currentLat = (ego.pos - curCenter).dot(curLeft);
+  const EgoState& ego = world.ego();
+  const auto& centerline = world.centerline();
+  const float totalLoopLen = centerline.getLength();
+  float loopU = 0.0f;
+  const float currentLat = safety::roadLateralOffsetM(world, ego.pos, &loopU);
 
     const float candidateOffsets[9] = {-2.5f, -1.9f, -1.3f, -0.6f, 0.0f, 0.6f, 1.3f, 1.9f, 2.5f};
     const int numCand = std::min(9, cfg_.numPlannerCandidates);
@@ -68,6 +66,18 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
         const Vec3 tan = centerline.getTangentAt(u);
         candLeftScratch_[s] = {tan.z, 0.0f, -tan.x};
     }
+
+  float maxRoadKappa = 0.0f;
+  const float segDs = lookaheadDist / static_cast<float>(std::max(1, trajSteps - 1));
+  for (int s = 1; s + 1 < trajSteps; ++s) {
+    const Vec3 t0 = candCenterScratch_[static_cast<size_t>(s)] - candCenterScratch_[static_cast<size_t>(s - 1)];
+    const Vec3 t1 = candCenterScratch_[static_cast<size_t>(s + 1)] - candCenterScratch_[static_cast<size_t>(s)];
+    const float dYaw = std::abs(wrapAngle(std::atan2(t1.x, t1.z) - std::atan2(t0.x, t0.z)));
+    maxRoadKappa = std::max(maxRoadKappa, dYaw / std::max(0.5f, segDs));
+  }
+  const int blindedFwdCams = safety::countSoiledForwardCameras(perc.soilCameras);
+  const bool forwardRedundancyLost = (blindedFwdCams >= safety::kNumForwardCameras);
+  const bool degradedSoilCaution = (blindedFwdCams == 2);
 
     candVoxScratch_.clear();
     const float candMaxRadSq = (lookaheadDist + 10.0f) * (lookaheadDist + 10.0f);
@@ -137,9 +147,12 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
         const float distToLane1 = std::abs(targetLat - 1.9f);
         const float laneCenterPenalty = std::min(distToLane0, distToLane1) * 14.0f + ((distToLane1 < 0.3f) ? 6.0f : 0.0f);
         const float lateralChangePenalty = std::abs(targetLat - currentLat) * 2.5f;
+        const float soilOvertakePenalty =
+          (degradedSoilCaution && currentLat < 0.0f && targetLat > 0.3f) ? 28.0f : 0.0f;
         const float wmGuide = sota::candidateGuidanceCost(
             cfg_, perc, targetLat, (targetLat >= 0.0f) ? 1 : 0, (currentLat >= 0.0f) ? 1 : 0, false);
-        const float totalCost = collisionCost + laneCenterPenalty + lateralChangePenalty + wmGuide;
+        const float totalCost =
+          collisionCost + laneCenterPenalty + lateralChangePenalty + soilOvertakePenalty + wmGuide;
         cmd.candidateBlocked[c] = (collisionCost > 40.0f);
         if (totalCost < bestScore) {
             bestScore = totalCost;
@@ -149,40 +162,39 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
         }
     }
 
-    cmd.bestCandIdx = bestCandIdx;
-    cmd.optimalTrajectory = cmd.candidateTrajectories[bestCandIdx];
+  cmd.bestCandIdx = bestCandIdx;
+  const auto& chosenTraj = cmd.candidateTrajectories[bestCandIdx];
+  cmd.optimalTrajectory.assign(chosenTraj.begin(), chosenTraj.end());
 
-    // Uncertainty-aware Responsibility-Sensitive Safety (RSS) stopping envelope
-    const float excessSigma = std::max(0.0f, perc.forwardEpistemicSigma - 0.22f);
-    const float uncertaintyBuffer = cfg_.rssUncertaintyBufferGain * excessSigma;
-    const float rssDist = cfg_.rssDBufferM + uncertaintyBuffer
-                        + ego.speed * cfg_.rssTReactSec
-                        + (ego.speed * ego.speed) / (2.0f * cfg_.rssABrakeMs2);
-    cmd.rssSafeDist = rssDist;
+  // Uncertainty-aware Responsibility-Sensitive Safety (RSS) stopping envelope
+  const float excessSigma = std::max(0.0f, perc.forwardEpistemicSigma - 0.22f);
+  const float uncertaintyBuffer = cfg_.rssUncertaintyBufferGain * excessSigma;
+  const float rssDist = cfg_.rssDBufferM + uncertaintyBuffer
+                      + ego.speed * cfg_.rssTReactSec
+                      + (ego.speed * ego.speed) / (2.0f * cfg_.rssABrakeMs2);
+  cmd.rssSafeDist = rssDist;
 
-    float desiredSpeed = cfg_.targetCruiseSpeedMs *
-                         clampf(1.0f - 0.38f * excessSigma, 0.55f, 1.0f) *
-                         sota::guidedSpeedScale(cfg_, perc);
-    std::string behavior = (std::abs(bestTargetOffset - 1.9f) < 0.6f) ? "LANE_CHANGE_OVERTAKE" : "CRUISING";
-    float minForwardObsDist = 45.0f;
-    bool aebTriggered = false;
+  const float curveCap = std::max(3.6f, std::sqrt(3.2f / std::max(maxRoadKappa, 1e-4f)));
+  float desiredSpeed = std::min(cfg_.targetCruiseSpeedMs, curveCap) *
+                       clampf(1.0f - 0.38f * excessSigma, 0.55f, 1.0f) *
+                       sota::guidedSpeedScale(cfg_, perc);
+  if (degradedSoilCaution) {
+    desiredSpeed = std::min(desiredSpeed, cfg_.targetCruiseSpeedMs * 0.78f);
+  }
+  const char* behavior =
+    (std::abs(bestTargetOffset - 1.9f) < 0.6f) ? "LANE_CHANGE_OVERTAKE" : "CRUISING";
+  float minForwardObsDist = 45.0f;
+  bool aebTriggered = false;
 
-    // FMEA Minimum Risk Maneuver (MRM): if ALL 3 forward cameras are simultaneously blinded by lens soiling,
-    // fail safely to a controlled stop rather than cruising blindly across the +/-10 deg forward dead-zone.
-    bool forwardRedundancyLost = true;
-    for (int c = 0; c < 3; ++c) {
-        if (!(perc.soilCameras[c].meanSoilProb > 0.60f && perc.soilCameras[c].tokenWeight < 0.40f)) {
-            forwardRedundancyLost = false;
-            break;
-        }
+  // FMEA Minimum Risk Maneuver (MRM): if ALL 3 forward cameras are simultaneously
+  // blinded by lens soiling, fail safely to a controlled stop.
+  if (forwardRedundancyLost) {
+    desiredSpeed = 0.0f;
+    behavior = "SENSOR_SOILED_MRM";
+    if (ego.speed > 3.5f) {
+      aebTriggered = true;
     }
-    if (forwardRedundancyLost) {
-        desiredSpeed = 0.0f;
-        behavior = "SENSOR_SOILED_MRM";
-        if (ego.speed > 3.5f) {
-            aebTriggered = true;
-        }
-    }
+  }
 
     const float sinEgo = std::sin(ego.yaw);
     const float cosEgo = std::cos(ego.yaw);
@@ -212,94 +224,74 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
                                std::abs(czTr * tZ + sxTr * tX) * tr.halfExtents.x)
                             : 0.0f;
         const float fwdDist = sTr - longProj;
-        const float latDist = std::max(0.0f, dLatTr - ((tr.semantic == SemanticClass::Vehicle)
-                                                     ? clampf(latProj - 0.90f, 0.0f, 0.45f)
-                                                     : 0.0f));
-
+        const float vAlong = safety::signedLongitudinalSpeed(tr.worldVel, tX, tZ);
         const float trSpd = std::hypot(tr.worldVel.x, tr.worldVel.z);
-        float sFut = sTr, latDistFut = latDist, ftX = tX, ftZ = tZ;
+        float sFut = sTr, dLatFut = dLatTr, ftX = tX, ftZ = tZ;
         if (trSpd > 0.25f) {
             rss::projectOntoPolyline(corridorScratch_, corridorArcScratch_,
                                      tr.worldPos.x + tr.worldVel.x * 1.50f,
-                                     tr.worldPos.z + tr.worldVel.z * 1.50f,
-                                     sFut, latDistFut, ftX, ftZ);
+                                     tr.worldPos.z + tr.worldVel.z * 1.50f, sFut, dLatFut, ftX, ftZ);
         }
-
-        const float latCorridorNow = (tr.semantic == SemanticClass::Pedestrian)
-                                   ? ((fwdDist < 12.0f) ? 1.72f : 1.55f)
-                                   : 1.35f;
-        const float latCorridorFut = (tr.semantic == SemanticClass::Pedestrian) ? 1.60f : 1.30f;
-        const bool inNow = (latDist < latCorridorNow);
-        const bool approachingCorridor = (latDistFut < latCorridorFut && latDistFut < latDist - 0.08f && trSpd > 0.25f);
-
+        const bool isPed = (tr.semantic == SemanticClass::Pedestrian);
+        const float latLimNow = isPed ? ((fwdDist < 12.0f) ? 1.72f : 1.55f) : (ego.hx + latProj + 0.32f);
+        const float latLimFut = isPed ? 1.60f : (ego.hx + latProj + 0.25f);
+        const bool inNow = (dLatTr < latLimNow);
+        const bool approachingCorridor = (dLatFut < latLimFut && dLatFut < dLatTr - 0.08f && trSpd > 0.25f);
         if (fwdDist > -0.6f && fwdDist < 30.0f && (inNow || approachingCorridor)) {
             minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, fwdDist));
-            if (tr.semantic == SemanticClass::Pedestrian) {
-                if (fwdDist <= rssDist + 1.5f) {
-                    behavior = "YIELDING_PEDESTRIAN";
-                    desiredSpeed = 0.0f;
-                    if (fwdDist <= rssDist * 0.85f && ego.speed > 0.4f) {
-                        aebTriggered = true;
-                    }
-                } else {
-                    behavior = "YIELDING_PEDESTRIAN";
-                    desiredSpeed = std::min(desiredSpeed, std::sqrt(2.0f * 2.5f * std::max(0.0f, fwdDist - rssDist)));
+            if (isPed) {
+                behavior = "YIELDING_PEDESTRIAN";
+                desiredSpeed = (fwdDist <= rssDist + 1.5f) ? 0.0f
+                    : std::min(desiredSpeed, std::sqrt(5.0f * (fwdDist - rssDist)));
+                if (fwdDist <= rssDist * 0.85f && ego.speed > 0.4f) aebTriggered = true;
+            } else if (fwdDist <= rssDist) {
+                desiredSpeed = 0.0f;
+                behavior = "FOLLOWING_LEAD";
+                if ((fwdDist < rssDist * 0.72f && ego.speed > vAlong + 1.2f) ||
+                    (fwdDist < 1.85f && ego.speed > 0.15f)) {
+                    aebTriggered = true;
                 }
-            } else {
-                const float vSpd = trSpd;
-                if (fwdDist <= rssDist) {
-                    if (bestLeadGap < 12.0f || latDist < 1.25f) {
-                        desiredSpeed = 0.0f;
-                        behavior = "FOLLOWING_LEAD";
-                        if (fwdDist < rssDist * 0.72f && ego.speed > vSpd + 1.2f) {
-                            aebTriggered = true;
-                        }
-                    }
-                } else if (bestLeadGap < 18.0f) {
-                    behavior = "FOLLOWING_LEAD";
-                    desiredSpeed = std::min(desiredSpeed, vSpd + std::max(0.0f, (fwdDist - rssDist) * 0.45f));
-                }
+            } else if (bestLeadGap < 18.0f) {
+                behavior = "FOLLOWING_LEAD";
+                desiredSpeed = std::min(desiredSpeed, std::max(0.0f, vAlong) + (fwdDist - rssDist) * 0.45f);
             }
         }
     }
 
     const float maxVoxCorrRadSq = (rssDist + 10.0f) * (rssDist + 10.0f);
     for (const auto& v : perc.activeVoxels) {
-        if (v.wy > 2.1f || v.sem == SemanticClass::Overhang || v.sem == SemanticClass::Static ||
+        if (v.wy > 2.1f || v.sem == SemanticClass::Overhang ||
             v.sem == SemanticClass::SignalSign || v.sem == SemanticClass::Curb ||
-            v.confidence <= 0.52f) {
-            continue;
-        }
-        const float vdx = v.wx - ego.pos.x;
-        const float vdz = v.wz - ego.pos.z;
+            v.confidence <= 0.52f) continue;
+        if (v.sem == SemanticClass::Static &&
+            (!v15::isGroundedStaticVoxel(v) || !v15::isOnRoadBlockingStaticVoxel(world, v))) continue;
+        const float vdx = v.wx - ego.pos.x, vdz = v.wz - ego.pos.z;
         if (vdx * vdx + vdz * vdz > maxVoxCorrRadSq) continue;
         float fwd = 0.0f, lat = 0.0f, vtX = sinEgo, vtZ = cosEgo;
         rss::projectOntoPolyline(corridorScratch_, corridorArcScratch_, v.wx, v.wz, fwd, lat, vtX, vtZ);
         const float corr = (v.sem == SemanticClass::Pedestrian) ? 1.50f : 1.25f;
-        if (fwd > 0.25f && fwd < rssDist + 4.0f && lat < corr) {
+        if (fwd > -0.15f && fwd < rssDist + 4.0f && lat < corr) {
             minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, fwd));
-            if (fwd <= rssDist * 0.88f && ego.speed > 0.5f) {
-                aebTriggered = true;
+            if (fwd <= rssDist * 0.88f) {
                 desiredSpeed = 0.0f;
                 behavior = (v.sem == SemanticClass::Pedestrian) ? "YIELDING_PEDESTRIAN" : "FOLLOWING_LEAD";
+                if (ego.speed > 0.15f) aebTriggered = true;
             } else if (fwd <= rssDist + 1.5f) {
                 desiredSpeed = std::min(desiredSpeed, 2.5f);
             }
         }
     }
 
-    if (ego.pos.z > 36.0f && ego.pos.x < WorldEngine::kStopLineX + 1.5f && ego.pos.x > WorldEngine::kStopLineX - 36.0f) {
-        const float distToStopBar = WorldEngine::kStopLineX - frontBumperX;
-        if (world.signalPhase() == SignalPhase::Red || world.signalPhase() == SignalPhase::Yellow) {
-            minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, distToStopBar));
-            behavior = "RED_LIGHT_HOLD";
-            if (distToStopBar <= 2.4f) {
-                desiredSpeed = 0.0f;
-            } else {
-                desiredSpeed = std::min(desiredSpeed, std::sqrt(2.0f * 2.4f * std::max(0.0f, distToStopBar - 1.5f)));
-            }
-        }
-    }
+  const int egoLane = (currentLat >= 0.0f) ? 1 : 0;
+  const SignalPhase laneSig = world.signalPhaseForLane(egoLane);
+  const float distToStopBar = WorldEngine::kStopLineX - frontBumperX;
+  if (ego.pos.z > 36.0f && distToStopBar > -0.5f && ego.pos.x > WorldEngine::kStopLineX - 36.0f &&
+      (laneSig == SignalPhase::Red || laneSig == SignalPhase::Yellow)) {
+    minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, distToStopBar));
+    behavior = "RED_LIGHT_HOLD";
+    desiredSpeed = (distToStopBar <= 2.4f) ? 0.0f
+        : std::min(desiredSpeed, std::sqrt(2.0f * 2.4f * std::max(0.0f, distToStopBar - 1.5f)));
+  }
 
     EgoState& mutEgo = world.mutableEgo();
     if (mutEgo.passedStopSignCooldown > 0.0f) {
@@ -322,23 +314,26 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
         }
     }
 
-    cmd.minObstacleDist = minForwardObsDist;
-    cmd.aebActive = cfg_.aebEnabled && aebTriggered;
+  cmd.minObstacleDist = minForwardObsDist;
+  cmd.aebActive = cfg_.aebEnabled && aebTriggered;
 
-    if (cmd.aebActive) {
-        behavior = forwardRedundancyLost ? "SENSOR_SOILED_MRM" : "AEB_EMERGENCY_BRAKE";
-        desiredSpeed = 0.0f;
-    } else if (ego.collisionHoldTimer > 0.0f) {
-        behavior = "COLLISION_CONTACT";
-    } else if (cfg_.driveMode == "manual") {
-        behavior = "MANUAL_DRIVE";
-    }
+  if (forwardRedundancyLost) {
+    behavior = "SENSOR_SOILED_MRM";
+    desiredSpeed = 0.0f;
+  } else if (cmd.aebActive) {
+    behavior = "AEB_EMERGENCY_BRAKE";
+    desiredSpeed = 0.0f;
+  } else if (ego.collisionHoldTimer > 0.0f) {
+    behavior = "COLLISION_CONTACT";
+  } else if (cfg_.driveMode == "manual") {
+    behavior = "MANUAL_DRIVE";
+  }
 
-    cmd.targetSpeed = desiredSpeed;
-    cmd.behaviorState = behavior;
-    const float envLen = std::max(1.2f, std::min(rssDist, minForwardObsDist + 0.5f));
-    rss::resamplePolyline(corridorScratch_, corridorArcScratch_, envLen, 17, cmd.rssCarpetPoints);
-    cmd.rssCarpetHalfWidth = ego.hx + 0.12f + clampf(excessSigma * 0.25f, 0.0f, 0.40f);
+  cmd.targetSpeed = desiredSpeed;
+  safety::assignBehaviorString(cmd.behaviorState, behavior);
+  const float envLen = std::max(1.2f, std::min(rssDist, minForwardObsDist + 0.5f));
+  rss::resamplePolyline(corridorScratch_, corridorArcScratch_, envLen, 17, cmd.rssCarpetPoints);
+  cmd.rssCarpetHalfWidth = ego.hx + 0.12f + clampf(excessSigma * 0.25f, 0.0f, 0.40f);
 }
 
 PlannerCommand TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& perc) const {

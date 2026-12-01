@@ -36,7 +36,14 @@ ComfortRolloutChoice selectComfortSubRollout(
   const V15PolicyConfig& p);
 
 /// Evaluates 4D Gaussians along the front-bumper RSS corridor to trigger smooth
-/// stops or close-range AEB on unboxed hazards.
+/// stops or close-range AEB on unboxed hazards (zero heap allocations).
+void evaluateCorridorGaussians(const std::vector<V15Gaussian3D>& gaussians,
+                               const std::vector<Vec3>& corrPts,
+                               const std::vector<float>& corrArc, float rssDist,
+                               const EgoState& ego, const V15PolicyConfig& p,
+                               float& ioMinObsDist, float& ioDesiredSpeed,
+                               bool& ioAeb, const char*& ioBehavior);
+
 void evaluateCorridorGaussians(const std::vector<V15Gaussian3D>& gaussians,
                                const std::vector<Vec3>& corrPts,
                                const std::vector<float>& corrArc, float rssDist,

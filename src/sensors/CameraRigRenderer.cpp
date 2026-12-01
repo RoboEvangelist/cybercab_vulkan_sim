@@ -518,10 +518,38 @@ void CameraRigRenderer::renderAllCameras(const WorldEngine& world, const SimConf
     uint32_t frameNoiseKey = 0;
     std::memcpy(&frameNoiseKey, &timeSec, sizeof(frameNoiseKey));
     frameNoiseKey *= 2654435761u;
-    for (int c = 0; c < kNumCams; ++c) {
-        VulkanImage::cmdTransitionLayout(cmd, distortedImages_[c].handle(), VK_IMAGE_ASPECT_COLOR_BIT,
-                                         distortedImages_[c].layout(), VK_IMAGE_LAYOUT_GENERAL);
-        distortedImages_[c].setLayout(VK_IMAGE_LAYOUT_GENERAL);
+  // Batch WAR barriers once for any distorted images already in GENERAL layout.
+  std::array<VkImageMemoryBarrier, kNumCams> warBars{};
+  uint32_t warCount = 0u;
+  for (int c = 0; c < kNumCams; ++c) {
+    if (distortedImages_[c].layout() == VK_IMAGE_LAYOUT_GENERAL) {
+      auto& bar = warBars[warCount++];
+      bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      bar.pNext = nullptr;
+      bar.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      bar.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      bar.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+      bar.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+      bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      bar.image = distortedImages_[c].handle();
+      bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    }
+  }
+  if (warCount > 0u) {
+    vkCmdPipelineBarrier(
+      cmd,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      0, 0, nullptr, 0, nullptr, warCount, warBars.data());
+  }
+  for (int c = 0; c < kNumCams; ++c) {
+    if (distortedImages_[c].layout() != VK_IMAGE_LAYOUT_GENERAL) {
+      VulkanImage::cmdTransitionLayout(
+        cmd, distortedImages_[c].handle(), VK_IMAGE_ASPECT_COLOR_BIT,
+        distortedImages_[c].layout(), VK_IMAGE_LAYOUT_GENERAL);
+      distortedImages_[c].setLayout(VK_IMAGE_LAYOUT_GENERAL);
+    }
 
         const auto& spec = cfg.cameras.at(c);
         const auto& intr = camMats_[c].intr;

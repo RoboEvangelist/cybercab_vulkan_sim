@@ -59,9 +59,17 @@ void main() {
         }
     }
 
-    // FogExp2 on view depth (1 / w of clip space).
-    const float viewDist = 1.0 / max(gl_FragCoord.w, 1e-4);
-    const float fd = pc.fogColorDensity.w * viewDist;
-    const float fogFactor = clamp(1.0 - exp(-fd * fd), 0.0, 1.0);
-    outColor = vec4(clamp(mix(lit, pc.fogColorDensity.rgb, fogFactor), 0.0, pc.hdrParams.x), inColor.a);
+  // FogExp2 on view depth (1 / w of clip space).
+  const float viewDist = 1.0 / max(gl_FragCoord.w, 1e-4);
+  const float fd = pc.fogColorDensity.w * viewDist;
+  const float fogFactor = clamp(1.0 - exp(-fd * fd), 0.0, 1.0);
+  vec3 mixed = mix(lit, pc.fogColorDensity.rgb, fogFactor);
+  if (pc.hdrParams.z > 1.0 && pc.hdrParams.x <= 1.001) {
+    const float maxC = max(mixed.r, max(mixed.g, mixed.b));
+    if (maxC > 0.85) {
+      const float mapped = 0.85 + 0.15 * (maxC - 0.85) / (0.15 + (maxC - 0.85));
+      mixed *= mapped / maxC;
+    }
+  }
+  outColor = vec4(clamp(mixed, 0.0, pc.hdrParams.x), inColor.a);
 }

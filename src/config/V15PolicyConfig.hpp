@@ -11,7 +11,7 @@ struct V15PolicyConfig {
   float minLaneAbsM = 1.65f;
   float maxLaneAbsM = 2.25f;
   float maxTruckShyM = 0.22f;
-  float truckHalfLengthMinM = 3.20f;
+  float truckHalfLengthMinM = 2.50f;
   float truckShyFwdMinM = -6.0f;
   float truckShyFwdMaxM = 26.0f;
   float adjLaneMinSepM = 1.80f;

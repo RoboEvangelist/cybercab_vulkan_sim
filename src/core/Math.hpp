@@ -20,6 +20,7 @@ inline float degToRad(float deg) { return deg * (kPi / 180.0f); }
 inline float radToDeg(float rad) { return rad * (180.0f / kPi); }
 
 inline float clampf(float v, float lo, float hi) {
+    if (!std::isfinite(v)) return (lo <= 0.0f && 0.0f <= hi) ? 0.0f : lo;
     return std::max(lo, std::min(hi, v));
 }
 
@@ -28,8 +29,9 @@ inline float lerpf(float a, float b, float t) {
 }
 
 inline float wrapAngle(float a) {
-    while (a > kPi) a -= 2.0f * kPi;
-    while (a < -kPi) a += 2.0f * kPi;
+    if (!std::isfinite(a)) return 0.0f;
+    a = std::remainder(a, 2.0f * kPi);
+    if (a <= -kPi) a += 2.0f * kPi;
     return a;
 }
 

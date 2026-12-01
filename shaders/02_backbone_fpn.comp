@@ -89,8 +89,10 @@ void main() {
     const uint fx = gl_GlobalInvocationID.x;
     const uint fy = gl_GlobalInvocationID.y;
     const uint cam = gl_GlobalInvocationID.z;
-    if (fx >= pc.featWidth || fy >= pc.featHeight) return;
+    const bool inBounds = (fx < pc.featWidth && fy < pc.featHeight);
 
+    vec4 c0 = vec4(0.0), c1 = vec4(0.0), c2 = vec4(0.0), c3 = vec4(0.0);
+    if (inBounds) {
     const float baseHorizV = (cam < 4u) ? pc.horizon03[cam] : pc.horizon47[cam - 4u];
     const float horizSlope = (cam < 4u) ? pc.horizonSlope03[cam] : pc.horizonSlope47[cam - 4u];
 
@@ -385,16 +387,17 @@ void main() {
     const float packedMinUV = hasSubObj ? (floor(clamp(minObjU, 0.0, 0.9999) * 2047.0 + 0.5) * 2048.0 + floor(clamp(minObjV, 0.0, 0.9999) * 2047.0 + 0.5)) : -1.0;
     const float packedMaxUV = hasSubObj ? (floor(clamp(maxObjU, 0.0, 1.0) * 2047.0 + 0.5) * 2048.0 + floor(clamp(maxObjV, 0.0, 1.0) * 2047.0 + 0.5)) : -1.0;
 
-    const vec4 c0 = vec4(mGx, mGy, clamp((mGx + mGy) * fovea, 0.0, 2.0), packedMinUV);
-    const vec4 c1 = vec4(mVeh * wPatch, mPed * wPatch, mSig * wPatch, mRoad);
-    const vec4 c2 = vec4(mSky, mBldg, mMot, mPoleCoh * wPatch);
-    const vec4 c3 = vec4(vPrior, wPatch, packedMaxUV, objEnergy);
+    c0 = vec4(mGx, mGy, clamp((mGx + mGy) * fovea, 0.0, 2.0), packedMinUV);
+    c1 = vec4(mVeh * wPatch, mPed * wPatch, mSig * wPatch, mRoad);
+    c2 = vec4(mSky, mBldg, mMot, mPoleCoh * wPatch);
+    c3 = vec4(vPrior, wPatch, packedMaxUV, objEnergy);
 
     const uint baseIdx = ((cam * pc.featHeight + fy) * pc.featWidth + fx) * 4u;
     uFeatS4.feat[baseIdx + 0u] = c0;
     uFeatS4.feat[baseIdx + 1u] = c1;
     uFeatS4.feat[baseIdx + 2u] = c2;
     uFeatS4.feat[baseIdx + 3u] = c3;
+    }
 
     const uint lx = gl_LocalInvocationID.x;
     const uint ly = gl_LocalInvocationID.y;
@@ -404,7 +407,7 @@ void main() {
     s_block[ly][lx][3] = c3;
     barrier();
 
-    if ((lx & 1u) == 0u && (ly & 1u) == 0u && (fx + 1u) < pc.featWidth && (fy + 1u) < pc.featHeight) {
+    if (inBounds && (lx & 1u) == 0u && (ly & 1u) == 0u && (fx + 1u) < pc.featWidth && (fy + 1u) < pc.featHeight) {
         const uint s5W = pc.featWidth / 2u;
         const uint s5H = pc.featHeight / 2u;
         const uint s5Idx = ((cam * s5H + (fy / 2u)) * s5W + (fx / 2u)) * 4u;

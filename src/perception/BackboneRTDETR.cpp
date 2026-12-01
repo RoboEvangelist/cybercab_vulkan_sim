@@ -604,22 +604,29 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
         (candFov < kTeleMaxFovDeg) && (cand.det2d.cyNorm > kTeleCloseCy) &&
         (cand.det2d.hNorm > kTeleCloseH) && (cand.rangeM > keep.rangeM) &&
         (cand.score < keep.score);
-            // Distance from unclipped keep center to cand's viewing ray is invariant to cand's clipped/peripheral depth inflation.
-            float dLatEff = dLat;
+      const bool candCloseTele =
+        (candFov < kTeleMaxFovDeg) &&
+        (cand.det2d.wNorm > 0.20f || cand.det2d.hNorm > 0.26f);
+      // Distance from unclipped keep center to cand's viewing ray is invariant to cand's clipped/peripheral depth inflation.
+      float dLatEff = dLat;
       if ((candClipX || candWidePeripheral || candUltrawideRay ||
-           candTeleCloseSliver) &&
+           candTeleCloseSliver || candCloseTele) &&
           cLen > 1e-3f) {
-                const float crx = cRelX / cLen;
-                const float crz = cRelZ / cLen;
-                if ((relX * crx + relZ * crz) > 0.0f) {
-                    const float dLatCandRay = std::abs(-dx * crz + dz * crx);
-                    dLatEff = std::min(dLat, dLatCandRay);
-                }
-            }
-            const bool anyTallTruck = keepTallTruck || (cand.semantic == SemanticClass::Vehicle && cand.halfExtents.y > 1.20f);
-            float latGate = (cand.semantic == keep.semantic) ? maxLat : 1.8f;
-            float radGate = (cand.semantic == keep.semantic) ? maxRad : std::max(2.5f, 0.34f * rayLen);
-            if (anyTallTruck && cand.semantic == SemanticClass::Vehicle && keep.semantic == SemanticClass::Vehicle) {
+        const float crx = cRelX / cLen;
+        const float crz = cRelZ / cLen;
+        if ((relX * crx + relZ * crz) > 0.0f) {
+          const float dLatCandRay = std::abs(-dx * crz + dz * crx);
+          dLatEff = std::min(dLat, dLatCandRay);
+        }
+      }
+      const bool anyTallTruck = keepTallTruck || (cand.semantic == SemanticClass::Vehicle && cand.halfExtents.y > 1.20f);
+      float latGate = (cand.semantic == keep.semantic) ? maxLat : 1.8f;
+      float radGate = (cand.semantic == keep.semantic) ? maxRad : std::max(2.5f, 0.34f * rayLen);
+      if (keepTallTruck && cand.semantic == SemanticClass::Pedestrian && cand.score < keep.score) {
+        latGate = std::max(latGate, 2.3f);
+        radGate = std::max(radGate, 4.0f);
+      }
+      if (anyTallTruck && cand.semantic == SemanticClass::Vehicle && keep.semantic == SemanticClass::Vehicle) {
                 latGate = std::max(latGate, 2.8f);
                 radGate = std::max(radGate, 4.4f + 0.24f * rayLen);
                 if (keepIsSharp && (candFov > 65.0f || candClipX) &&
@@ -636,7 +643,7 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
                 }
             }
       const bool candClippedOrSat =
-        candClipX || candTeleCloseSliver ||
+        candClipX || candTeleCloseSliver || candCloseTele ||
         ((candFov < kTeleMaxFovDeg) &&
          (cand.det2d.wNorm > kTeleSatSpan ||
           cand.det2d.hNorm > kTeleSatSpan));

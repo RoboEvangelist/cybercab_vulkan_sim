@@ -1,5 +1,6 @@
 #include "planning/v15/AutoregressivePolicy.hpp"
 #include "planning/RssCorridor.hpp"
+#include "planning/SafetyCommon.hpp"
 #include "planning/sota/WorldModelGuidance.hpp"
 #include "planning/v15/AutoregSafety.hpp"
 #include "planning/v15/GaussianRolloutScorer.hpp"
@@ -98,12 +99,13 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
                                 const PerceptionFrameOutput& perc, PlannerCommand& cmd,
                                 const AutoregConfig& acfg) {
     (void)acfg;
-    const V15PolicyConfig& p = cfg.v15Policy;
-    const EgoState& ego = world.ego();
-    const auto& centerline = world.centerline();
-    const float totalLoopLen = centerline.getLength(), loopU = world.findClosestLoopU(ego.pos);
-    const Vec3 curTan = centerline.getTangentAt(loopU);
-    const float currentLat = (ego.pos - centerline.getPointAt(loopU)).dot({curTan.z, 0.0f, -curTan.x});
+  const V15PolicyConfig& p = cfg.v15Policy;
+  const EgoState& ego = world.ego();
+  const auto& centerline = world.centerline();
+  const float totalLoopLen = centerline.getLength();
+  float loopU = 0.0f;
+  Vec3 curTan{};
+  const float currentLat = safety::roadLateralOffsetM(world, ego.pos, &loopU, &curTan);
     const float latHeading = (std::sin(ego.yaw) * curTan.z) - (std::cos(ego.yaw) * curTan.x);
     const float lookaheadDist = std::max(p.minLookaheadM, std::max(0.0f, ego.speed) * p.lookaheadTimeSec + p.lookaheadBaseM);
     const int trajSteps = std::max(8, cfg.trajSteps);
@@ -135,10 +137,7 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   for (size_t i = 0; i < perc.tracks.size(); ++i) {
     const auto& tr = perc.tracks[i];
     if (tr.semantic != SemanticClass::Vehicle) continue;
-    const float tu = world.findClosestLoopU(tr.worldPos);
-    const Vec3 tt = centerline.getTangentAt(tu);
-    trRoadLat[i] =
-      (tr.worldPos - centerline.getPointAt(tu)).dot({tt.z, 0.0f, -tt.x});
+    trRoadLat[i] = safety::roadLateralOffsetM(world, tr.worldPos);
     const float sFwd =
       sE * (tr.worldPos.x - ego.pos.x) + cE * (tr.worldPos.z - ego.pos.z);
     if (trRoadLat[i] < kLane0NearMaxLatM && trRoadLat[i] > -kOnRoadMaxLatM &&
@@ -158,17 +157,14 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   float bestScore = std::numeric_limits<float>::infinity();
 
   for (int c = 0; c < kNumLaneCands; ++c) {
-    const float baseC =
-      sirenYield ? p.sirenRightPullM
-                 : computeTruckShyOffset(baseLats[c], ego, perc.tracks, p);
-    const ComfortRolloutChoice choice =
-      sirenYield
-        ? ComfortRolloutChoice{p.sirenRightPullM, kUnitSpeedScale, 0.0f, 0.0f,
-                               kUnboundedGapM}
-        : selectComfortSubRollout(
-            baseC, currentLat, (c == curLane) ? currentLat : baseLats[c], ego,
-            centerline, loopU, lookaheadDist, stopHorizonM, perc.v15Gaussians,
-            p);
+    const float baseC = sirenYield
+      ? ((c == 0) ? p.sirenRightPullM : baseLats[curLane])
+      : computeTruckShyOffset(baseLats[c], ego, perc.tracks, p);
+    const ComfortRolloutChoice choice = sirenYield
+      ? ComfortRolloutChoice{baseC, kUnitSpeedScale, 0.0f, 0.0f, kUnboundedGapM}
+      : selectComfortSubRollout(
+          baseC, currentLat, (c == curLane) ? currentLat : baseLats[c], ego,
+          centerline, loopU, lookaheadDist, stopHorizonM, perc.v15Gaussians, p);
     candOffsets[c] = choice.targetLatM;
     candSpeedScale[c] = choice.speedScale;
     candLeadGap[c] = std::min(candLeadGap[c], choice.minGaussianGapM);
@@ -178,22 +174,27 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
     float cost = choice.comfortJerkCost +
                  sota::candidateGuidanceCost(cfg, perc, candOffsets[c], c, curLane, sirenYield);
     float voxCost = 0.0f, obsCost = choice.gaussianCost;
-        if (sirenYield) {
-            cost = (c == 1) ? 1e4f : 0.0f;
-        } else if (curLane == 0 && c == 1) {
-            cost += p.rightLaneSwitchCost;
-        } else if (curLane == 1) {
-          const float returnCost =
-            lane0VehicleNearby ? p.leftLaneReturnHoldCost : 0.0f;
-          const float stayCost = lane0VehicleNearby ? 0.0f : p.leftLaneStayCost;
-          cost += (c == 0) ? returnCost : stayCost;
-        }
-        if (!sirenYield && (redOrYellow || atStopSign) && c != curLane) cost += p.intersectionLaneLockCost;
+    const SignalPhase cSig = world.signalPhaseForLane(c);
+    const bool sigLockC = (cSig == SignalPhase::Red || cSig == SignalPhase::Yellow) &&
+      (ego.pos.z > kSignalSouthZ && ego.pos.x > WorldEngine::kStopLineX - kSignalBackWinM &&
+       ego.pos.x < WorldEngine::kStopLineX + kSignalMarginM);
+    if (sirenYield) {
+      cost += (c == 1) ? 35.0f : 0.0f;
+    } else if (curLane == 0 && c == 1) {
+      cost += p.rightLaneSwitchCost;
+    } else if (curLane == 1) {
+      const float returnCost = lane0VehicleNearby ? p.leftLaneReturnHoldCost : 0.0f;
+      const float stayCost = lane0VehicleNearby ? 0.0f : p.leftLaneStayCost;
+      cost += (c == 0) ? returnCost : stayCost;
+    }
+    if (!sirenYield && (redOrYellow || sigLockC || atStopSign) && c != curLane) {
+      cost += p.intersectionLaneLockCost;
+    }
         if (!sirenYield && std::abs(currentLat) < p.dividerBandM) {
             if (latHeading > p.headingCommitThresh && c == 0) cost += p.headingCommitCost;
             if (latHeading < -p.headingCommitThresh && c == 1) cost += p.headingCommitCost;
         }
-        if (!sirenYield && c != curLane) {
+        if (c != curLane) {
             for (size_t i = 0; i < perc.tracks.size(); ++i) {
                 const auto& tr = perc.tracks[i];
                 if (tr.semantic != SemanticClass::Vehicle || std::abs(trRoadLat[i]) > kOnRoadMaxLatM) continue;
@@ -286,12 +287,13 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
         cmd.candidateBlocked[c] = (obsCost > kCandBlockedThresh);
         if (cost < bestScore) { bestScore = cost; bestIdx = c; }
     }
-    cmd.bestCandIdx = bestIdx;
-    cmd.optimalTrajectory = cmd.candidateTrajectories[bestIdx];
-    const float excessSigma = std::max(0.0f, perc.forwardEpistemicSigma - kSigmaBase);
-    const float rssDist = cfg.rssDBufferM + cfg.rssUncertaintyBufferGain * excessSigma +
-                          std::max(0.0f, ego.speed) * cfg.rssTReactSec + (ego.speed * ego.speed) / (2.0f * cfg.rssABrakeMs2);
-    cmd.rssSafeDist = rssDist;
+  cmd.bestCandIdx = bestIdx;
+  const auto& chosenTraj = cmd.candidateTrajectories[bestIdx];
+  cmd.optimalTrajectory.assign(chosenTraj.begin(), chosenTraj.end());
+  const float excessSigma = std::max(0.0f, perc.forwardEpistemicSigma - kSigmaBase);
+  const float rssDist = cfg.rssDBufferM + cfg.rssUncertaintyBufferGain * excessSigma +
+                        std::max(0.0f, ego.speed) * cfg.rssTReactSec + (ego.speed * ego.speed) / (2.0f * cfg.rssABrakeMs2);
+  cmd.rssSafeDist = rssDist;
 
   thread_local std::vector<Vec3> corrPts;
   thread_local std::vector<float> corrArc;
@@ -329,21 +331,29 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   const float cruiseSpd =
     std::min(cfg.targetCruiseSpeedMs * sigmaScale, curveCap) *
     candSpeedScale[bestIdx] * sota::guidedSpeedScale(cfg, perc);
-    const bool activelyCrossing = (bestIdx != curLane) || (std::abs(std::abs(currentLat) - p.laneCenterAbsM) > p.crossingDevThreshM);
-    const SafetyEvalOutput safe = evaluateAutoregSafety(world,
-        {cfg, ego, perc, corrPts, corrArc, rssDist, candLeadGap[bestIdx], sirenYield, staticBlocked[0] && staticBlocked[1],
-         &cmd.optimalTrajectory},
-        activelyCrossing ? "LANE_CHANGE_OVERTAKE" : "CRUISING", cruiseSpd);
+  const bool activelyCrossing =
+    (bestIdx != curLane) ||
+    (std::abs(std::abs(currentLat) - p.laneCenterAbsM) > p.crossingDevThreshM);
+  const SafetyEvalNoAllocOutput safe = evaluateAutoregSafetyNoAlloc(
+    world,
+    {cfg, ego, perc, corrPts, corrArc, rssDist, candLeadGap[bestIdx], sirenYield,
+     staticBlocked[0] && staticBlocked[1], &cmd.optimalTrajectory},
+    activelyCrossing ? "LANE_CHANGE_OVERTAKE" : "CRUISING", cruiseSpd);
 
-    cmd.gear = safe.gear;
-    cmd.minObstacleDist = safe.minForwardObsDist;
-    cmd.aebActive = cfg.aebEnabled && safe.aebTriggered;
-    cmd.behaviorState = cmd.aebActive ? (safe.forwardRedundancyLost ? "SENSOR_SOILED_MRM" : "AEB_EMERGENCY_BRAKE")
-                                      : (ego.collisionHoldTimer > 0.0f ? "COLLISION_CONTACT"
-                                                                       : (cfg.driveMode == "manual" ? "MANUAL_DRIVE" : safe.behavior));
-    cmd.targetSpeed = cmd.aebActive ? 0.0f : safe.desiredSpeed;
-    rss::resamplePolyline(corrPts, corrArc, std::max(1.2f, std::min(rssDist, safe.minForwardObsDist + 0.5f)), 17, cmd.rssCarpetPoints);
-    cmd.rssCarpetHalfWidth = ego.hx + 0.12f + clampf(excessSigma * 0.25f, 0.0f, 0.40f);
+  cmd.gear = safe.gear;
+  cmd.minObstacleDist = safe.minForwardObsDist;
+  cmd.aebActive = cfg.aebEnabled && safe.aebTriggered;
+  const char* finalBeh = cmd.aebActive
+    ? (safe.forwardRedundancyLost ? "SENSOR_SOILED_MRM" : "AEB_EMERGENCY_BRAKE")
+    : (ego.collisionHoldTimer > 0.0f
+         ? "COLLISION_CONTACT"
+         : (cfg.driveMode == "manual" ? "MANUAL_DRIVE" : safe.behavior));
+  safety::assignBehaviorString(cmd.behaviorState, finalBeh);
+  cmd.targetSpeed = cmd.aebActive ? 0.0f : safe.desiredSpeed;
+  rss::resamplePolyline(corrPts, corrArc,
+                        std::max(1.2f, std::min(rssDist, safe.minForwardObsDist + 0.5f)),
+                        17, cmd.rssCarpetPoints);
+  cmd.rssCarpetHalfWidth = ego.hx + 0.12f + clampf(excessSigma * 0.25f, 0.0f, 0.40f);
 }
 
 } // namespace cybercab::v15

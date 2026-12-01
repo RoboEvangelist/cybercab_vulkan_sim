@@ -291,7 +291,6 @@ void VulkanViewer::destroy() {
     if (!ctx_) return;
     vkDeviceWaitIdle(ctx_->device());
     if (imageAvailSem_ != VK_NULL_HANDLE) vkDestroySemaphore(ctx_->device(), imageAvailSem_, nullptr);
-    if (renderDoneSem_ != VK_NULL_HANDLE) vkDestroySemaphore(ctx_->device(), renderDoneSem_, nullptr);
     if (inFlightFence_ != VK_NULL_HANDLE) vkDestroyFence(ctx_->device(), inFlightFence_, nullptr);
 
     dynWorldVB_.destroy(); dynWorldIB_.destroy();
@@ -340,12 +339,19 @@ void VulkanViewer::createSwapchain() {
 
     int winW = 1600, winH = 920;
     SDL_Vulkan_GetDrawableSize(window_, &winW, &winH);
+    if (winW <= 0 || winH <= 0) {
+        swapExtent_ = {0, 0};
+        return;
+    }
     swapExtent_ = {
-        std::clamp(static_cast<uint32_t>(std::max(1, winW)), caps.minImageExtent.width, caps.maxImageExtent.width),
-        std::clamp(static_cast<uint32_t>(std::max(1, winH)), caps.minImageExtent.height, caps.maxImageExtent.height)
+        std::clamp(static_cast<uint32_t>(winW), caps.minImageExtent.width, caps.maxImageExtent.width),
+        std::clamp(static_cast<uint32_t>(winH), caps.minImageExtent.height, caps.maxImageExtent.height)
     };
     if (caps.currentExtent.width != UINT32_MAX) {
         swapExtent_ = caps.currentExtent;
+    }
+    if (swapExtent_.width == 0 || swapExtent_.height == 0) {
+        return;
     }
 
     uint32_t imgCount = caps.minImageCount + 1;
@@ -385,9 +391,16 @@ void VulkanViewer::createSwapchain() {
 
     depthImage_.create(*ctx_, swapExtent_.width, swapExtent_.height, ctx_->findDepthFormat(),
                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, false);
+
+    VkSemaphoreCreateInfo semsCi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+    renderDoneSems_.resize(actualCount, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < actualCount; ++i) {
+        VK_CHECK(vkCreateSemaphore(ctx_->device(), &semsCi, nullptr, &renderDoneSems_[i]));
+    }
 }
 
 void VulkanViewer::createMainRenderPass() {
+    if (swapViews_.empty() || swapExtent_.width == 0 || swapExtent_.height == 0) return;
     if (mainPass_ == VK_NULL_HANDLE) {
         VkAttachmentDescription atts[2]{};
         atts[0].format = swapFormat_;
@@ -433,6 +446,10 @@ void VulkanViewer::createMainRenderPass() {
 }
 
 void VulkanViewer::cleanupSwapchain() {
+    for (auto sem : renderDoneSems_) {
+        if (sem != VK_NULL_HANDLE) vkDestroySemaphore(ctx_->device(), sem, nullptr);
+    }
+    renderDoneSems_.clear();
     for (auto fb : swapFramebuffers_) {
         if (fb != VK_NULL_HANDLE) vkDestroyFramebuffer(ctx_->device(), fb, nullptr);
     }
@@ -449,6 +466,9 @@ void VulkanViewer::cleanupSwapchain() {
 }
 
 void VulkanViewer::recreateSwapchain() {
+    int winW = 0, winH = 0;
+    SDL_Vulkan_GetDrawableSize(window_, &winW, &winH);
+    if (winW <= 0 || winH <= 0) return;
     vkDeviceWaitIdle(ctx_->device());
     cleanupSwapchain();
     createSwapchain();
@@ -596,7 +616,6 @@ void VulkanViewer::createSyncObjects() {
     VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
     VK_CHECK(vkCreateSemaphore(ctx_->device(), &sci, nullptr, &imageAvailSem_));
-    VK_CHECK(vkCreateSemaphore(ctx_->device(), &sci, nullptr, &renderDoneSem_));
     VK_CHECK(vkCreateFence(ctx_->device(), &fci, nullptr, &inFlightFence_));
 
     VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
@@ -905,9 +924,11 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const WorldEngine& world, const Pe
         }
     }
 
+    uploadedVoxelIdxCount_ = 0u;
     if (!voxelVertsScratch_.empty() && voxelVertsScratch_.size() <= kMaxVoxelVerts && voxelIdxScratch_.size() <= kMaxVoxelIndices) {
         voxelVB_.upload(voxelVertsScratch_.data(), voxelVertsScratch_.size() * sizeof(SceneVertex));
         voxelIB_.upload(voxelIdxScratch_.data(), voxelIdxScratch_.size() * sizeof(uint32_t));
+        uploadedVoxelIdxCount_ = static_cast<uint32_t>(voxelIdxScratch_.size());
     }
 }
 
@@ -1029,8 +1050,10 @@ void VulkanViewer::build3DLines(const SimConfig& cfg, const WorldEngine& world, 
         }
     }
 
+    uploadedLineVertCount_ = 0u;
     if (!lineVertsScratch_.empty() && lineVertsScratch_.size() <= 32768) {
         lineVB_.upload(lineVertsScratch_.data(), lineVertsScratch_.size() * sizeof(LineVertex));
+        uploadedLineVertCount_ = static_cast<uint32_t>(lineVertsScratch_.size());
     }
 }
 
@@ -1537,6 +1560,8 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
     if (!uiVertsScratch_.empty() && uiVertsScratch_.size() <= 65536 && uiIdxScratch_.size() <= 131072) {
         uiVB_.upload(uiVertsScratch_.data(), uiVertsScratch_.size() * sizeof(UiVertex));
         uiIB_.upload(uiIdxScratch_.data(), uiIdxScratch_.size() * sizeof(uint32_t));
+    } else {
+        uiBatchesScratch_.clear();
     }
 }
 
@@ -1547,6 +1572,10 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
         framebufferResized_ = false;
         recreateSwapchain();
     }
+    if (swapchain_ == VK_NULL_HANDLE || swapFramebuffers_.empty()) {
+        recreateSwapchain();
+        if (swapchain_ == VK_NULL_HANDLE || swapFramebuffers_.empty()) return;
+    }
 
     VK_CHECK(vkWaitForFences(ctx_->device(), 1, &inFlightFence_, VK_TRUE, UINT64_MAX));
     uint32_t imgIdx = 0;
@@ -1554,6 +1583,9 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
         return;
+    }
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        VK_CHECK(acq);
     }
     VK_CHECK(vkResetFences(ctx_->device(), 1, &inFlightFence_));
 
@@ -1571,9 +1603,11 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     dynVertsScratch_.clear();
     dynIdxScratch_.clear();
     world.appendDynamicGeometry(dynVertsScratch_, dynIdxScratch_, toggles.viewMode == ViewMode::FsdVoxel);
+    uploadedDynIdxCount_ = 0u;
     if (!dynVertsScratch_.empty() && dynVertsScratch_.size() <= 65536 && dynIdxScratch_.size() <= 262144) {
         dynWorldVB_.upload(dynVertsScratch_.data(), dynVertsScratch_.size() * sizeof(SceneVertex));
         dynWorldIB_.upload(dynIdxScratch_.data(), dynIdxScratch_.size() * sizeof(uint32_t));
+        uploadedDynIdxCount_ = static_cast<uint32_t>(dynIdxScratch_.size());
     }
 
     lastGaussianCount_ = perc.v15Gaussians.size();
@@ -1640,31 +1674,31 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
         vkCmdBindIndexBuffer(frameCmd_, rig.staticIndexBuffer().handle(), 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(frameCmd_, rig.staticIndexCount(), 1, 0, 0, 0);
     }
-    if (!dynIdxScratch_.empty()) {
+    if (uploadedDynIdxCount_ > 0u) {
         VkBuffer vb = dynWorldVB_.handle();
         vkCmdBindVertexBuffers(frameCmd_, 0, 1, &vb, &off);
         vkCmdBindIndexBuffer(frameCmd_, dynWorldIB_.handle(), 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(frameCmd_, static_cast<uint32_t>(dynIdxScratch_.size()), 1, 0, 0, 0);
+        vkCmdDrawIndexed(frameCmd_, uploadedDynIdxCount_, 1, 0, 0, 0);
     }
-    if (!voxelIdxScratch_.empty()) {
+    if (uploadedVoxelIdxCount_ > 0u) {
         VkBuffer vb = voxelVB_.handle();
         vkCmdBindVertexBuffers(frameCmd_, 0, 1, &vb, &off);
         vkCmdBindIndexBuffer(frameCmd_, voxelIB_.handle(), 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(frameCmd_, static_cast<uint32_t>(voxelIdxScratch_.size()), 1, 0, 0, 0);
+        vkCmdDrawIndexed(frameCmd_, uploadedVoxelIdxCount_, 1, 0, 0, 0);
     }
 
     // Draw 3D Lines (Planner, Colliders, Frustums, Flow, FSD Grid)
-    if (!lineVertsScratch_.empty()) {
+    if (uploadedLineVertCount_ > 0u) {
         vkCmdBindPipeline(frameCmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, linesPipeline_);
         const LinesPC lpc{viewProj};
         vkCmdPushConstants(frameCmd_, linesLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(lpc), &lpc);
         VkBuffer vb = lineVB_.handle();
         vkCmdBindVertexBuffers(frameCmd_, 0, 1, &vb, &off);
-        vkCmdDraw(frameCmd_, static_cast<uint32_t>(lineVertsScratch_.size()), 1, 0, 0);
+        vkCmdDraw(frameCmd_, uploadedLineVertCount_, 1, 0, 0);
     }
 
     // Draw 2D UI & 8-Camera Matrix
-    if (!uiIdxScratch_.empty()) {
+    if (!uiBatchesScratch_.empty()) {
         vkCmdBindPipeline(frameCmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline_);
         const UiPC upc{Vec2{static_cast<float>(swapExtent_.width), static_cast<float>(swapExtent_.height)}};
         vkCmdPushConstants(frameCmd_, uiLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(upc), &upc);
@@ -1680,14 +1714,17 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     vkCmdEndRenderPass(frameCmd_);
     VK_CHECK(vkEndCommandBuffer(frameCmd_));
 
+    VkSemaphore renderDoneSem = renderDoneSems_.at(imgIdx);
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 1, &imageAvailSem_, &waitStage, 1, &frameCmd_, 1, &renderDoneSem_};
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 1, &imageAvailSem_, &waitStage, 1, &frameCmd_, 1, &renderDoneSem};
     VK_CHECK(vkQueueSubmit(ctx_->graphicsQueue(), 1, &si, inFlightFence_));
 
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &renderDoneSem_, 1, &swapchain_, &imgIdx, nullptr};
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &renderDoneSem, 1, &swapchain_, &imgIdx, nullptr};
     VkResult pres = vkQueuePresentKHR(ctx_->graphicsQueue(), &pi);
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
         recreateSwapchain();
+    } else if (pres != VK_SUCCESS) {
+        VK_CHECK(pres);
     }
 }
 

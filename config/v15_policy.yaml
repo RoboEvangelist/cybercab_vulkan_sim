@@ -5,7 +5,7 @@ lane_centering:
   min_lane_abs_m: 1.65
   max_lane_abs_m: 2.25
   max_truck_shy_m: 0.22
-  truck_half_length_min_m: 3.20
+  truck_half_length_min_m: 2.50
   truck_shy_fwd_min_m: -6.0
   truck_shy_fwd_max_m: 26.0
   adj_lane_min_sep_m: 1.80

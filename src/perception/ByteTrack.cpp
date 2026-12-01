@@ -449,9 +449,10 @@ void ByteTracker::update(float dt, const EgoState& ego, const std::vector<Detect
 
     for (size_t t = 0; t < tracks_.size(); ++t) {
         if (!trackMatchedScratch_[t]) {
-            const float maxLostForTrack = (tracks_[t].pub.hits <= 3)
-                ? std::min(cfg_.btMaxTimeLostSec, 0.38f)
-                : cfg_.btMaxTimeLostSec;
+      const float maxLostForTrack =
+        (tracks_[t].pub.hits <= 2 && tracks_[t].pub.corroboratingCamCount < 2)
+          ? std::min(cfg_.btMaxTimeLostSec, 0.38f)
+          : cfg_.btMaxTimeLostSec;
             if (tracks_[t].pub.state == TrackState::Tentative) {
                 tracks_[t].pub.state = TrackState::Removed;
             } else if (tracks_[t].pub.timeSinceUpdateSec > maxLostForTrack) {

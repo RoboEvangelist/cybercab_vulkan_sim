@@ -36,6 +36,19 @@ layout(push_constant) uniform IspPC {
 
 vec3 sampleRaw(vec2 uv) { return texture(uRawCam, clamp(uv, vec2(0.001), vec2(0.999))).rgb; }
 
+vec3 applyDisplayTone(vec3 linRgb, float gain) {
+    vec3 outRgb = min(linRgb, vec3(1.0));
+    if (gain > 1.001) {
+        const float maxRgb = max(linRgb.r, max(linRgb.g, linRgb.b));
+        const float x = maxRgb * gain;
+        const float mapped = (x <= 0.85)
+            ? x
+            : (0.85 + 0.15 * (x - 0.85) / (0.15 + (x - 0.85)));
+        outRgb = (maxRgb > 1e-5) ? min(linRgb * (mapped / maxRgb), vec3(1.0)) : vec3(0.0);
+    }
+    return outRgb;
+}
+
 void main() {
     const uint x = gl_GlobalInvocationID.x;
     const uint y = gl_GlobalInvocationID.y;
@@ -50,38 +63,35 @@ void main() {
     const vec2 nrm = (vec2(x, y) - wh * 0.5) / (wh * 0.5);
     rgb *= 1.0 - 0.11 * dot(nrm, nrm);
 
+    const float gain = (pc.displayGain > 0.0) ? pc.displayGain : 1.0;
+    vec3 display = applyDisplayTone(rgb, gain);
+
     if (pc.soiled != 0u) {
         const float kSoilRefW = 320.0;
         const float kSoilRefH = 240.0;
         const vec2 duv = vec2(2.5 / kSoilRefW, 2.5 / kSoilRefH);
         const vec3 blurRgb = 0.25 * (sampleRaw(uvPin + vec2(-duv.x, -duv.y)) + sampleRaw(uvPin + vec2(duv.x, -duv.y)) +
                                      sampleRaw(uvPin + vec2(-duv.x,  duv.y)) + sampleRaw(uvPin + vec2(duv.x,  duv.y)));
+        const vec3 blurDisp = applyDisplayTone(blurRgb, gain);
         const float fx = (float(x) / float(pc.width)) * kSoilRefW;
         const float fy = (float(y) / float(pc.height)) * kSoilRefH;
         const float ci = float(pc.camIndex);
         const float blob = sin(fx * 0.045 + ci) * cos(fy * 0.055 - ci) + sin((fx + fy) * 0.025);
+        const float invG = 1.0 / max(gain, 1.0);
+        const float linCap = (pc.linearOut != 0u) ? max(1.0, pc.fullWell) : 1.0;
         if (blob > -0.22) {
             const float noise = float((x * 7u + y * 13u) & 15u) / 255.0;
             const vec3 mud = vec3(88.0 / 255.0 + noise, 66.0 / 255.0 + noise * 0.8, 44.0 / 255.0);
-            rgb = mix(blurRgb * 0.35, mud, 0.88);
+            display = mix(blurDisp * 0.35, mud, 0.88);
+            rgb = mix(blurRgb * 0.35, mud * invG, 0.88);
         } else {
-            rgb = clamp(blurRgb * 0.38 + vec3(0.37, 0.31, 0.21), 0.0, 1.0); // milky haze / glare
+            display = clamp(blurDisp * 0.38 + vec3(0.37, 0.31, 0.21), 0.0, 1.0); // milky haze / glare
+            rgb = clamp(blurRgb * 0.38 + vec3(0.37, 0.31, 0.21) * invG, vec3(0.0), vec3(linCap));
         }
     }
 
     // v14 display/neural tensor stays display-referred (clips at white); v14 raw is UNORM so this is a no-op there.
     const uint pixIdx = (pc.camIndex * pc.height + y) * pc.width + x;
-    const float gain = (pc.displayGain > 0.0) ? pc.displayGain : 1.0;
-    vec3 display = min(rgb, vec3(1.0));
-    if (gain > 1.001) {
-      const float maxRgb = max(rgb.r, max(rgb.g, rgb.b));
-      const float x = maxRgb * gain;
-      const float mapped = (x <= 0.85)
-        ? x
-        : (0.85 + 0.15 * (x - 0.85) / (0.15 + (x - 0.85)));
-      display = (maxRgb > 1e-5) ? min(rgb * (mapped / maxRgb), vec3(1.0))
-                                : vec3(0.0);
-    }
     imageStore(uOutDistorted, ivec2(x, y), vec4(display, 1.0));
     uCamTensor.pixels[pixIdx] = vec4(display, 1.0);
     if (pc.linearOut != 0u) {
