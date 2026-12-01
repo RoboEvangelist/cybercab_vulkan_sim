@@ -26,6 +26,9 @@ void GaussianToVoxelSplatter::reserve(size_t maxVoxels) {
     const size_t cap = std::max<size_t>(maxVoxels, 1024u);
     cellIndexMap_.assign(cap, -1);
     accumScratch_.reserve(cap);
+    prevNx_ = 0;
+    prevNy_ = 0;
+    prevNz_ = 0;
 }
 
 int GaussianToVoxelSplatter::packCellKey(int ix, int iy, int iz, int nx, int ny) {
@@ -102,8 +105,18 @@ uint32_t GaussianToVoxelSplatter::splatToVoxels(const SimConfig& cfg,
     const int nz = std::max(1, static_cast<int>(std::lround((cfg.occMaxZ - cfg.occMinZ) / stepZ)));
     const size_t totalCells = static_cast<size_t>(nx) * static_cast<size_t>(ny) * static_cast<size_t>(nz);
 
-    if (cellIndexMap_.capacity() < totalCells) cellIndexMap_.reserve(totalCells);
-    cellIndexMap_.assign(totalCells, -1);
+    if (cellIndexMap_.size() == totalCells &&
+        prevNx_ == nx && prevNy_ == ny && prevNz_ == nz) {
+      for (const auto& acc : accumScratch_) {
+        cellIndexMap_[static_cast<size_t>(packCellKey(acc.ix, acc.iy, acc.iz, nx, ny))] = -1;
+      }
+    } else {
+      if (cellIndexMap_.capacity() < totalCells) cellIndexMap_.reserve(totalCells);
+      cellIndexMap_.assign(totalCells, -1);
+      prevNx_ = nx;
+      prevNy_ = ny;
+      prevNz_ = nz;
+    }
     accumScratch_.clear();
 
     const Mat4 worldFromIso = BEVFormer::worldFromIsoEgo(ego);
@@ -192,32 +205,35 @@ uint32_t GaussianToVoxelSplatter::splatToVoxels(const SimConfig& cfg,
     g.softmaxProbs(probs);
     const float trPadXZ = 0.55f * horizStepMax;
     const float trPadY = 0.55f * stepZ;
+    const float invSxSq = 1.0f / (sx * sx);
+    const float invSySq = 1.0f / (sy * sy);
+    const float invSzSq = 1.0f / (sz * sz);
 
     for (int iz = izMin; iz <= izMax; ++iz) {
       const float zIso = cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * stepZ;
       for (int iy = iyMin; iy <= iyMax; ++iy) {
         const float yIso = cfg.occMinY + (static_cast<float>(iy) + 0.5f) * stepY;
         for (int ix = ixMin; ix <= ixMax; ++ix) {
-          const float xIso = cfg.occMinX + (static_cast<float>(ix) + 0.5f) * stepX;
-          const Vec3 wp = worldFromIso.transformPoint({xIso, yIso, zIso});
-          const Vec3 local = g.rot.invRotateVector(wp - g.mean);
-          const float mSq = (local.x * local.x) / (sx * sx) +
-                            (local.y * local.y) / (sy * sy) +
-                            (local.z * local.z) / (sz * sz);
-          if (mSq > gfCfg.splatSigmaCutoffSq) continue;
           const int key = packCellKey(ix, iy, iz, nx, ny);
           const int existingSlot = cellIndexMap_[static_cast<size_t>(key)];
           const bool hasPriorCell =
             (existingSlot >= 0 && static_cast<size_t>(existingSlot) < priorCellCount);
-          if (g.fromTrack) {
-            if (std::abs(local.x) > g.scale.x + trPadXZ ||
-                std::abs(local.y) > g.scale.y + trPadY ||
-                std::abs(local.z) > g.scale.z + trPadXZ) {
-              continue;
-            }
-          } else if (!hasPriorCell) {
+          if (!g.fromTrack && !hasPriorCell) {
             continue;
           }
+          const float xIso = cfg.occMinX + (static_cast<float>(ix) + 0.5f) * stepX;
+          const Vec3 wp = worldFromIso.transformPoint({xIso, yIso, zIso});
+          const Vec3 local = g.rot.invRotateVector(wp - g.mean);
+          if (g.fromTrack &&
+              (std::abs(local.x) > g.scale.x + trPadXZ ||
+               std::abs(local.y) > g.scale.y + trPadY ||
+               std::abs(local.z) > g.scale.z + trPadXZ)) {
+            continue;
+          }
+          const float mSq = (local.x * local.x) * invSxSq +
+                            (local.y * local.y) * invSySq +
+                            (local.z * local.z) * invSzSq;
+          if (mSq > gfCfg.splatSigmaCutoffSq) continue;
 
                     const float w = clampf(g.opacity * kSplatVoxelWeight * std::exp(kGaussianExpHalf * mSq),
                                            0.0f, kMaxGaussianOpacity);

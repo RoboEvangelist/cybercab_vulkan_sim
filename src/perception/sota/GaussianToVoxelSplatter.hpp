@@ -52,6 +52,9 @@ private:
 
     std::vector<int> cellIndexMap_;
     std::vector<CellAccum> accumScratch_;
+    int prevNx_ = 0;
+    int prevNy_ = 0;
+    int prevNz_ = 0;
 };
 
 } // namespace cybercab::sota

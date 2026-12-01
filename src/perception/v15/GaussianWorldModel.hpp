@@ -53,11 +53,13 @@ public:
 
 private:
     struct alignas(16) SplatPC { Mat4 camFromWorld; Vec4 intr; uint32_t width, height, numGaussians, pad; };
+    struct SplatSortItem { uint32_t srcIdx = 0u; float zCam = 0.0f; bool isBg = false; };
     const VulkanContext* ctx_ = nullptr;
     VulkanComputePipeline splatPipe_;
     VkDescriptorSet splatSet_ = VK_NULL_HANDLE;
     VulkanBuffer gaussSSBO_, rgbaSSBO_;
     std::vector<Gaussian3DGpu> gaussians_;
+    mutable std::vector<SplatSortItem> sortItemsScratch_;
     mutable std::vector<Gaussian3DGpu> sortedScratch_;
     mutable std::vector<StaticCellGpu> cellScratch_;
     mutable std::vector<PatchTokenGpu> vruScratch_;

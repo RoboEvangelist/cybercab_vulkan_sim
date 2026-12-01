@@ -44,8 +44,9 @@ void GaussianWorldModel::initSplatGpu(const VulkanContext& ctx) {
     const VkMemoryPropertyFlags mem = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     gaussSSBO_.create(ctx, static_cast<VkDeviceSize>(kMaxGaussians) * sizeof(Gaussian3DGpu),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
-    rgbaSSBO_.create(ctx, static_cast<VkDeviceSize>(kRealityW) * kRealityH * sizeof(uint32_t),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mem);
+    rgbaSSBO_.createHostReadback(
+      ctx, static_cast<VkDeviceSize>(kRealityW) * kRealityH * sizeof(uint32_t),
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const VkDescriptorBufferInfo infos[2] = {gaussSSBO_.descriptorInfo(), rgbaSSBO_.descriptorInfo()};
     VkWriteDescriptorSet w[2]{
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, splatSet_, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[0], nullptr},
@@ -53,6 +54,7 @@ void GaussianWorldModel::initSplatGpu(const VulkanContext& ctx) {
     };
     vkUpdateDescriptorSets(ctx.device(), 2, w, 0, nullptr);
   gaussians_.reserve(kMaxGaussians);
+  sortItemsScratch_.reserve(kMaxGaussians);
   sortedScratch_.reserve(kMaxGaussians);
   cellScratch_.reserve(kStaticCellScratchCap);
   vruScratch_.reserve(static_cast<size_t>(PatchTokenizer::kGridW) *
@@ -71,42 +73,47 @@ void GaussianWorldModel::destroy() {
 }
 
 void GaussianWorldModel::dispatchRealitySplat(VkCommandBuffer cmd, const SimConfig& cfg, const EgoState& ego) {
-    const CameraSpec cam = cfg.cameras.empty() ? CameraSpec{} : cfg.cameras[0];
-    const Mat4 camFromWorld = (BEVFormer::worldFromIsoEgo(ego) * cam.extrinsicEgoFromCamISO()).inverseRigid();
-    dispatchRealitySplat(cmd, camFromWorld, cam.intrinsics(kRealityW, kRealityH));
+  static const CameraSpec kFallbackCam{};
+  const CameraSpec& cam = cfg.cameras.empty() ? kFallbackCam : cfg.cameras[0];
+  const Mat4 camFromWorld = (BEVFormer::worldFromIsoEgo(ego) * cam.extrinsicEgoFromCamISO()).inverseRigid();
+  dispatchRealitySplat(cmd, camFromWorld, cam.intrinsics(kRealityW, kRealityH));
 }
 
 void GaussianWorldModel::dispatchRealitySplat(VkCommandBuffer cmd, const Mat4& camFromWorld,
                                                 const CameraIntrinsics& intr) {
-    if (!ctx_) return;
-    const auto isStaticBg = [](const Gaussian3DGpu& g) {
-        return g.velYaw.w < 0.5f &&
-               static_cast<int>(std::lround(g.scaleSem.w)) == static_cast<int>(SemanticClass::Static);
-    };
-    sortedScratch_.clear();
-    for (const auto& g : gaussians_) {
-        if (!isValidSplatGaussian(g)) continue;
-        const float z = camFromWorld.transformPoint({g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z}).z;
-        if (!std::isfinite(z) || z <= 0.35f) continue;
-        Gaussian3DGpu gCopy = g;
-        if (isStaticBg(gCopy)) {
-            gCopy.meanOpacity.w = std::min(gCopy.meanOpacity.w * 0.22f, 0.20f);
-        }
-        sortedScratch_.push_back(gCopy);
+  if (!ctx_) return;
+  const auto isStaticBg = [](const Gaussian3DGpu& g) {
+    return g.velYaw.w < 0.5f &&
+           static_cast<int>(std::lround(g.scaleSem.w)) == static_cast<int>(SemanticClass::Static);
+  };
+  sortItemsScratch_.clear();
+  for (uint32_t idx = 0; idx < static_cast<uint32_t>(gaussians_.size()); ++idx) {
+    const auto& g = gaussians_[idx];
+    if (!isValidSplatGaussian(g)) continue;
+    const float z = camFromWorld.transformPoint({g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z}).z;
+    if (!std::isfinite(z) || z <= 0.35f) continue;
+    sortItemsScratch_.push_back({idx, z, isStaticBg(g)});
+  }
+  std::sort(sortItemsScratch_.begin(), sortItemsScratch_.end(),
+            [](const SplatSortItem& a, const SplatSortItem& b) {
+              if (a.isBg != b.isBg) return !a.isBg;
+              return a.zCam < b.zCam;
+            });
+  sortedScratch_.clear();
+  const uint32_t n = static_cast<uint32_t>(std::min<size_t>(sortItemsScratch_.size(), kMaxGaussians));
+  for (uint32_t i = 0; i < n; ++i) {
+    const auto& item = sortItemsScratch_[i];
+    Gaussian3DGpu gCopy = gaussians_[item.srcIdx];
+    if (item.isBg) {
+      gCopy.meanOpacity.w = std::min(gCopy.meanOpacity.w * 0.22f, 0.20f);
     }
-    std::sort(sortedScratch_.begin(), sortedScratch_.end(), [&](const Gaussian3DGpu& a, const Gaussian3DGpu& b) {
-        const bool aBg = isStaticBg(a);
-        const bool bBg = isStaticBg(b);
-        if (aBg != bBg) return !aBg;
-        return camFromWorld.transformPoint({a.meanOpacity.x, a.meanOpacity.y, a.meanOpacity.z}).z <
-               camFromWorld.transformPoint({b.meanOpacity.x, b.meanOpacity.y, b.meanOpacity.z}).z;
-    });
-    const uint32_t n = static_cast<uint32_t>(std::min<size_t>(sortedScratch_.size(), kMaxGaussians));
-    if (n > 0u) gaussSSBO_.upload(sortedScratch_.data(), n * sizeof(Gaussian3DGpu));
-    SplatPC pc{camFromWorld, {intr.fx, intr.fy, intr.cx, intr.cy},
-               static_cast<uint32_t>(kRealityW), static_cast<uint32_t>(kRealityH), n, 0u};
-    splatPipe_.bindAndDispatch(cmd, splatSet_, (kRealityW + 15) / 16, (kRealityH + 15) / 16, 1, &pc, sizeof(pc));
-    cmdComputeBarrier(cmd);
+    sortedScratch_.push_back(gCopy);
+  }
+  if (n > 0u) gaussSSBO_.upload(sortedScratch_.data(), n * sizeof(Gaussian3DGpu));
+  SplatPC pc{camFromWorld, {intr.fx, intr.fy, intr.cx, intr.cy},
+             static_cast<uint32_t>(kRealityW), static_cast<uint32_t>(kRealityH), n, 0u};
+  splatPipe_.bindAndDispatch(cmd, splatSet_, (kRealityW + 15) / 16, (kRealityH + 15) / 16, 1, &pc, sizeof(pc));
+  cmdComputeBarrier(cmd);
 }
 
 void GaussianWorldModel::downloadRealityViewRGBA(std::vector<uint8_t>& outRgba) const {
@@ -153,6 +160,15 @@ float GaussianWorldModel::queryOccupancyProb(
   const float grow = 1.0f + kDynScaleGrowthPerSec * t;
   double emptyProb = 1.0;
   for (const auto& g : gaussians) {
+    if (roadBlockingOnly) {
+      // SemanticClass::Vehicle == 1, SemanticClass::Pedestrian == 2.
+      if (!(g.scaleSem.w >= 0.5f && g.scaleSem.w < 2.5f) ||
+          !(g.meanOpacity.w >= kMinRoadGaussianOpacity) ||
+          !(g.scaleSem.y > kMinRoadGaussianScaleYM) ||
+          !(g.meanOpacity.y <= kMaxRoadGaussianCenterYM)) {
+        continue;
+      }
+    }
     if (!std::isfinite(g.meanOpacity.x) || !std::isfinite(g.meanOpacity.y) ||
         !std::isfinite(g.meanOpacity.z) || !std::isfinite(g.meanOpacity.w) ||
         !std::isfinite(g.scaleSem.x) || !std::isfinite(g.scaleSem.y) ||
@@ -160,34 +176,27 @@ float GaussianWorldModel::queryOccupancyProb(
         !std::isfinite(g.velYaw.y) || !std::isfinite(g.velYaw.z)) {
       continue;
     }
-    if (roadBlockingOnly) {
-      const int sem = std::isfinite(g.scaleSem.w)
-        ? static_cast<int>(std::lround(g.scaleSem.w))
-        : 0;
-      const bool roadSem =
-        (sem == static_cast<int>(SemanticClass::Vehicle) ||
-         sem == static_cast<int>(SemanticClass::Pedestrian));
-      if (!roadSem || g.meanOpacity.w < kMinRoadGaussianOpacity ||
-          g.scaleSem.y <= kMinRoadGaussianScaleYM ||
-          g.meanOpacity.y > kMaxRoadGaussianCenterYM) {
-        continue;
-      }
-    }
+    const float sy = std::max(kMinGaussianAxisM, g.scaleSem.y);
+    const float dy = worldPt.y - g.meanOpacity.y;
+    const float mY = (dy * dy) / (sy * sy);
+    if (mY > 18.01f) continue;
+
     const bool isDyn = (g.velYaw.w > kDynamicFlagThresh);
     const float dyn = isDyn ? t : 0.0f;
     const float dx = worldPt.x - (g.meanOpacity.x + g.velYaw.x * dyn);
-    const float dy = worldPt.y - g.meanOpacity.y;
     const float dz = worldPt.z - (g.meanOpacity.z + g.velYaw.y * dyn);
+    const float dynGrow = isDyn ? grow : 1.0f;
+    const float sx = std::max(kMinGaussianAxisM, g.scaleSem.x * dynGrow);
+    const float sz = std::max(kMinGaussianAxisM, g.scaleSem.z * dynGrow);
+    const float maxS = std::max(sx, sz);
+    if ((dx * dx + dz * dz) > 18.01f * (maxS * maxS)) continue;
+
     const float syaw = std::sin(g.velYaw.z);
     const float cyaw = std::cos(g.velYaw.z);
     const float lx = dx * cyaw - dz * syaw;
     const float lz = dx * syaw + dz * cyaw;
-    const float dynGrow = isDyn ? grow : 1.0f;
-    const float sx = std::max(kMinGaussianAxisM, g.scaleSem.x * dynGrow);
-    const float sy = std::max(kMinGaussianAxisM, g.scaleSem.y);
-    const float sz = std::max(kMinGaussianAxisM, g.scaleSem.z * dynGrow);
     const float mSq =
-      (lx * lx) / (sx * sx) + (dy * dy) / (sy * sy) + (lz * lz) / (sz * sz);
+      (lx * lx) / (sx * sx) + mY + (lz * lz) / (sz * sz);
     if (mSq > kMahalanobisSqCutoff) continue;
     const double occ = clampf(
       g.meanOpacity.w * std::exp(kGaussianExpHalf * mSq), 0.0f,
