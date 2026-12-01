@@ -103,8 +103,9 @@ MacroSubgoalResult HJepaHierarchy::planMacroSubgoal(const SimConfig& cfg,
       return best;
     }
     float cost = d.prior + cfg.wmSota.energyCostWeight * 24.0f * rollE;
-    if (prevSubgoalCode >= 0 && static_cast<int>(d.code) == prevSubgoalCode) {
-      cost -= 2.5f;
+    if (prevSubgoalCode >= 0 && d.code != MacroSubgoal::OvertakeLeft &&
+        static_cast<int>(d.code) == prevSubgoalCode) {
+      cost -= 1.0f;
     }
     if (d.code == MacroSubgoal::KeepLane) {
       if (curLane == 0 && z[4] > 0.55f) {
@@ -197,7 +198,7 @@ CemPlanResult HJepaHierarchy::optimizeActionCem(const SimConfig& cfg,
         faultMaskOut |= kWmFaultRolloutDivergence;
         return out;
       }
-      const float spdPriorGain = (macro.code == MacroSubgoal::StopHold) ? 1.60f : 0.35f;
+      const float spdPriorGain = (macro.code == MacroSubgoal::StopHold) ? 1.60f : 0.0f;
       const float cost =
         cfg.wmSota.energyCostWeight * 20.0f * rollE +
         cfg.wmSota.subgoalPriorWeight *

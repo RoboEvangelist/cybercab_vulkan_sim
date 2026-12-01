@@ -43,10 +43,9 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
   const float latHead = sE * tan.z - cE * tan.x;
   const float maxCruise = std::max(1.0f, cfg.targetCruiseSpeedMs);
   const float bumperFwd = ego.hz + ego.centerOffsetForward;
-  const float invLoopLen = 1.0f / std::max(1.0f, cl.getLength());
 
-  float lane0Gap = 40.0f, lane0LeadSpd = maxCruise, lane0StaticGap = 40.0f;
-  float lane1FwdGap = 40.0f, lane1Oncoming = 0.0f, adjBlind = 0.0f, vruThreat = 0.0f;
+  float sameGap = 40.0f, sameLeadSpd = maxCruise, sameStaticGap = 40.0f;
+  float adjFwdGap = 40.0f, adjOncoming = 0.0f, adjBlind = 0.0f, vruThreat = 0.0f;
   for (const auto& tr : perc.tracks) {
     const float tx = safeVal(tr.worldPos.x, ex, faultMaskOut);
     const float tz = safeVal(tr.worldPos.z, ez, faultMaskOut);
@@ -69,27 +68,24 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
     if (tr.semantic != SemanticClass::Vehicle || std::abs(trLat) > 3.85f) continue;
     const int trLane = (trLat >= 0.0f) ? 1 : 0;
     const float netGap = std::max(0.0f, sFwd - tr.halfExtents.z);
-    if (trLane == 0) {
-      if (sFwd > -1.0f && netGap < lane0Gap) {
-        lane0Gap = netGap;
-        lane0LeadSpd = std::max(-maxCruise, alongRoadSpd);
+    if (trLane == 1 && sFwd > -2.0f && sFwd < 42.0f && alongEgoSpd < -1.0f) {
+      const float relClose = std::max(0.0f, espd - alongEgoSpd);
+      const float ttc = netGap / std::max(1.0f, relClose);
+      adjOncoming = std::max(adjOncoming, clampf(1.0f - ttc / 4.2f, 0.15f, 1.3f));
+    }
+    if (trLane == curLane) {
+      if (sFwd > -1.0f && netGap < sameGap) {
+        sameGap = netGap;
+        sameLeadSpd = (alongRoadSpd < -1.5f) ? alongRoadSpd : std::hypot(vx, vz);
       }
-      if (sFwd > 0.5f && std::hypot(vx, vz) < 0.4f && netGap < lane0StaticGap) {
-        lane0StaticGap = netGap;
-      }
-      if (curLane == 1 && sFwd > -9.0f && sFwd < 14.0f) {
-        adjBlind = std::max(adjBlind, clampf(1.0f - std::abs(sFwd) / 14.0f, 0.25f, 1.0f));
+      if (sFwd > 0.5f && std::hypot(vx, vz) < 0.4f && netGap < sameStaticGap) {
+        sameStaticGap = netGap;
       }
     } else {
-      if (sFwd > -1.0f && netGap < lane1FwdGap) lane1FwdGap = netGap;
+      if (sFwd > -1.0f && netGap < adjFwdGap) adjFwdGap = netGap;
       const float rearDynMinS = -8.0f - 1.2f * std::max(0.0f, alongEgoSpd - espd);
-      if (curLane == 0 && sFwd > rearDynMinS && sFwd < 14.0f) {
+      if (sFwd > rearDynMinS && sFwd < 14.0f) {
         adjBlind = std::max(adjBlind, clampf(1.0f - std::abs(sFwd) / 14.0f, 0.25f, 1.0f));
-      }
-      if (sFwd > -2.0f && sFwd < 42.0f && alongEgoSpd < -1.0f) {
-        const float relClose = std::max(0.0f, espd - alongEgoSpd);
-        const float ttc = netGap / std::max(1.0f, relClose);
-        lane1Oncoming = std::max(lane1Oncoming, clampf(1.0f - ttc / 4.2f, 0.15f, 1.3f));
       }
     }
   }
@@ -97,30 +93,19 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
     if (v.wy > 2.2f || v.confidence <= 0.45f || v.sem == SemanticClass::SignalSign ||
         v.sem == SemanticClass::Overhang || v.sem == SemanticClass::Curb ||
         v.sem == SemanticClass::OccShadow) continue;
-    if (v.sem == SemanticClass::Static && !v15::isGroundedStaticVoxel(v)) {
-      continue;
-    }
+    if (v.sem == SemanticClass::Static && v.wy < v15::kStaticVoxMinYM) continue;
     const float wx = safeVal(v.wx, ex, faultMaskOut);
     const float wz = safeVal(v.wz, ez, faultMaskOut);
     const float sV = sE * (wx - ex) + cE * (wz - ez) - bumperFwd;
     const float lV = cE * (wx - ex) - sE * (wz - ez);
-    if (sV <= 0.5f || sV >= 24.0f || std::abs(lV) > 6.5f ||
-        sV >= std::max(lane0StaticGap, lane1FwdGap)) {
+    if (sV <= 0.5f || sV >= std::min(24.0f, sameStaticGap) || std::abs(lV) >= 1.35f) {
       continue;
     }
-    const float u0 = uEgo + ((wx - cPt.x) * tan.x + (wz - cPt.z) * tan.z) * invLoopLen;
-    const Vec3 p0 = cl.getPointAt(u0);
-    const Vec3 t0 = cl.getTangentAt(u0);
-    const float u1 = u0 + ((wx - p0.x) * t0.x + (wz - p0.z) * t0.z) * invLoopLen;
-    const Vec3 p1 = cl.getPointAt(u1);
-    const Vec3 t1 = cl.getTangentAt(u1);
-    const float vLat = (wx - p1.x) * t1.z - (wz - p1.z) * t1.x;
-    if (v.sem == SemanticClass::Static && std::abs(vLat) > 3.65f) continue;
-    if (vLat < -0.3f && vLat > -3.7f) {
-      lane0StaticGap = std::min(lane0StaticGap, sV);
-    } else if (vLat > 0.3f && vLat < 3.7f) {
-      lane1FwdGap = std::min(lane1FwdGap, sV);
+    if (v.sem == SemanticClass::Static &&
+        std::abs(v15::voxelRoadLateralM(world, v)) > v15::kStaticVoxMaxRoadLatM) {
+      continue;
     }
+    sameStaticGap = sV;
   }
 
   float sigRisk = 0.0f;
@@ -148,12 +133,12 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
   raw[1] = clampf(curLat / 1.95f, -1.5f, 1.5f);
   raw[2] = clampf(latHead, -1.5f, 1.5f);
   raw[3] = clampf(esteer / std::max(0.1f, cfg.maxSteerRad), -1.5f, 1.5f);
-  raw[4] = clampf(1.0f - lane0Gap / 32.0f, 0.0f, 1.0f);
-  raw[5] = clampf((espd - lane0LeadSpd) / 12.0f, -1.0f, 1.5f);
-  raw[6] = clampf(1.0f - lane0StaticGap / 24.0f, 0.0f, 1.0f);
-  raw[7] = clampf(std::max(0.0f, lane0LeadSpd) / maxCruise, 0.0f, 1.5f);
-  raw[8] = clampf(1.0f - lane1FwdGap / 32.0f, 0.0f, 1.0f);
-  raw[9] = clampf(lane1Oncoming, 0.0f, 1.5f);
+  raw[4] = clampf(1.0f - sameGap / 32.0f, 0.0f, 1.0f);
+  raw[5] = clampf((espd - sameLeadSpd) / 12.0f, -1.0f, 1.5f);
+  raw[6] = clampf(1.0f - sameStaticGap / 24.0f, 0.0f, 1.0f);
+  raw[7] = clampf(std::max(0.0f, sameLeadSpd) / maxCruise, 0.0f, 1.5f);
+  raw[8] = clampf(1.0f - adjFwdGap / 32.0f, 0.0f, 1.0f);
+  raw[9] = clampf(adjOncoming, 0.0f, 1.5f);
   raw[10] = clampf(adjBlind, 0.0f, 1.0f);
   raw[11] = clampf(1.0f - std::max(raw[8], std::max(raw[9], raw[10])), -0.5f, 1.0f);
   raw[12] = clampf(vruThreat, 0.0f, 1.5f);

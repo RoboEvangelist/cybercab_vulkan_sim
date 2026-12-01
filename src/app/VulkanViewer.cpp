@@ -1475,13 +1475,6 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
            fitTextScale(wmHud.line2.data(), 1.15f, rTextW, 0.85f),
            wmLine2Col, wmHud.line2.data());
 
-    if (!toastMsg.empty()) {
-        const float tw = std::min(W - 80.0f, static_cast<float>(toastMsg.size()) * 8.5f + 24.0f);
-        uiRect((W - tw) * 0.5f, topBarH + 14.0f, tw, 24.0f, {0.03f, 0.18f, 0.26f, 0.92f});
-        uiRectOutline((W - tw) * 0.5f, topBarH + 14.0f, tw, 24.0f, 1.0f, {0.13f, 0.83f, 0.93f, 0.85f});
-        uiText((W - tw) * 0.5f + 12.0f, topBarH + 20.0f, 1.3f, {0.88f, 0.97f, 1.0f, 1.0f}, toastMsg);
-    }
-
   if (perc.v15.active) {
     constexpr float kCenterHalf = 0.5f;
     constexpr float kBorderPx = 1.0f;
@@ -1553,6 +1546,17 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
              fitTextScale(hud.worldModel.data(), kPipTextScale, innerW, kMinPipScale),
              wmCol, hud.worldModel.data());
     }
+  }
+
+  if (!toastMsg.empty()) {
+    const float tw =
+      std::min(W - 80.0f, static_cast<float>(toastMsg.size()) * 8.5f + 24.0f);
+    uiRect((W - tw) * 0.5f, topBarH + 14.0f, tw, 24.0f,
+           {0.03f, 0.18f, 0.26f, 0.92f});
+    uiRectOutline((W - tw) * 0.5f, topBarH + 14.0f, tw, 24.0f, 1.0f,
+                  {0.13f, 0.83f, 0.93f, 0.85f});
+    uiText((W - tw) * 0.5f + 12.0f, topBarH + 20.0f, 1.3f,
+           {0.88f, 0.97f, 1.0f, 1.0f}, toastMsg);
   }
 
     flushBatch(0);
@@ -1643,9 +1647,10 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     VK_CHECK(vkBeginCommandBuffer(frameCmd_, &bi));
 
     const bool isFsd = (toggles.viewMode == ViewMode::FsdVoxel);
+    const bool darkSky = isFsd || cfg.isNightGlare();
     VkClearValue clears[2]{};
-    clears[0].color = isFsd ? VkClearColorValue{{0.020f, 0.031f, 0.067f, 1.0f}}
-                            : VkClearColorValue{{0.545f, 0.722f, 0.910f, 1.0f}};
+    clears[0].color = darkSky ? VkClearColorValue{{0.020f, 0.031f, 0.067f, 1.0f}}
+                              : VkClearColorValue{{0.545f, 0.722f, 0.910f, 1.0f}};
     clears[1].depthStencil = {1.0f, 0};
 
     VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, mainPass_,
@@ -1662,7 +1667,8 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     const ScenePC spc{
         viewProj,
         Vec4{Vec3{65.0f, 95.0f, 45.0f}.normalized(), 0.48f},
-        isFsd ? Vec4{0.020f, 0.031f, 0.067f, 0.006f} : Vec4{0.545f, 0.722f, 0.910f, 0.003f},
+        darkSky ? Vec4{0.020f, 0.031f, 0.067f, isFsd ? 0.006f : 0.004f}
+                : Vec4{0.545f, 0.722f, 0.910f, 0.003f},
         Vec4{1.0f, 0.0f, 0.0f, 0.0f}
     };
     vkCmdPushConstants(frameCmd_, sceneLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(spc), &spc);

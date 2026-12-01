@@ -1,6 +1,7 @@
 #include "config/SimConfig.hpp"
 
 #include <yaml-cpp/yaml.h>
+#include <cmath>
 #include <filesystem>
 #include <stdexcept>
 
@@ -283,31 +284,55 @@ SimConfig SimConfig::loadFromYaml(const std::string& path) {
         }
     }
 
-  if (cfg.controlHz <= 0.0f || cfg.camWidth <= 0 || cfg.camHeight <= 0 ||
-      cfg.fullCamWidth < cfg.camWidth || cfg.fullCamHeight < cfg.camHeight ||
-      cfg.cybercabBinnedCamWidth <= 0 || cfg.cybercabBinnedCamHeight <= 0 ||
+  const bool finiteParams =
+    std::isfinite(cfg.controlHz) && std::isfinite(cfg.occMinX) &&
+    std::isfinite(cfg.occMaxX) && std::isfinite(cfg.occStepX) &&
+    std::isfinite(cfg.occMinY) && std::isfinite(cfg.occMaxY) &&
+    std::isfinite(cfg.occStepY) && std::isfinite(cfg.occMinZ) &&
+    std::isfinite(cfg.occMaxZ) && std::isfinite(cfg.occStepZ) &&
+    std::isfinite(cfg.rtdetrLowConfThresh) &&
+    std::isfinite(cfg.rtdetrHighConfThresh) &&
+    std::isfinite(cfg.soilMinTokenWeight) &&
+    std::isfinite(cfg.photonShotNoiseA) &&
+    std::isfinite(cfg.photonReadNoiseB) &&
+    std::isfinite(cfg.targetCruiseSpeedMs) &&
+    std::isfinite(cfg.wheelbaseM) && std::isfinite(cfg.maxSteerRad);
+  if (!finiteParams || cfg.controlHz <= 0.0f || cfg.camWidth <= 0 ||
+      cfg.camHeight <= 0 || cfg.fullCamWidth < cfg.camWidth ||
+      cfg.fullCamHeight < cfg.camHeight || cfg.cybercabBinnedCamWidth <= 0 ||
+      cfg.cybercabBinnedCamHeight <= 0 ||
       cfg.cybercabCamWidth < cfg.cybercabBinnedCamWidth ||
       cfg.cybercabCamHeight < cfg.cybercabBinnedCamHeight ||
-      cfg.featWidth <= 0 || cfg.featHeight <= 0 ||
-        cfg.occStepX <= 0.0f || cfg.occStepY <= 0.0f || cfg.occStepZ <= 0.0f ||
-        cfg.occNx() <= 0 || cfg.occNy() <= 0 || cfg.occNz() <= 0 ||
-        cfg.rtdetrLowConfThresh <= 0.0f || cfg.rtdetrLowConfThresh >= cfg.rtdetrHighConfThresh ||
-        cfg.soilMinTokenWeight <= 0.0f || cfg.soilMinTokenWeight >= 1.0f ||
-        cfg.wheelbaseM <= 0.0f) {
-        throw std::runtime_error("Invalid numeric parameter bounds in SimConfig YAML");
-    }
+      cfg.featWidth <= 0 || cfg.featHeight <= 0 || cfg.bevNx <= 0 ||
+      cfg.bevNy <= 0 || cfg.bevNx > 512 || cfg.bevNy > 512 ||
+      cfg.occStepX <= 0.0f || cfg.occStepY <= 0.0f ||
+      cfg.occStepZ <= 0.0f || cfg.occNx() <= 0 || cfg.occNy() <= 0 ||
+      cfg.occNz() <= 0 || cfg.occNx() > 512 || cfg.occNy() > 512 ||
+      cfg.occNz() > 64 || cfg.rtdetrLowConfThresh <= 0.0f ||
+      cfg.rtdetrLowConfThresh >= cfg.rtdetrHighConfThresh ||
+      cfg.soilMinTokenWeight <= 0.0f || cfg.soilMinTokenWeight >= 1.0f ||
+      cfg.targetCruiseSpeedMs <= 0.0f || cfg.wheelbaseM <= 0.0f ||
+      cfg.maxSteerRad <= 0.0f || cfg.maxSteerRad > 1.3f) {
+    throw std::runtime_error("Invalid numeric parameter bounds in SimConfig YAML");
+  }
   if (!SimConfig::isValidResMode(cfg.initialResMode)) {
     throw std::runtime_error(
       "simulation.initial_res_mode invalid: \"" + cfg.initialResMode + "\"");
   }
-    if (cfg.pipelineVersion != "v14" && cfg.pipelineVersion != "v15") {
-        throw std::runtime_error("simulation.pipeline_version must be \"v14\" or \"v15\", got \"" +
-                                 cfg.pipelineVersion + "\"");
-    }
+  if (cfg.pipelineVersion != "v14" && cfg.pipelineVersion != "v15") {
+    throw std::runtime_error(
+      "simulation.pipeline_version must be \"v14\" or \"v15\", got \"" +
+      cfg.pipelineVersion + "\"");
+  }
   if (cfg.lightingMode != "day" && cfg.lightingMode != "night_glare") {
     throw std::runtime_error(
       "simulation.lighting_mode must be \"day\" or \"night_glare\", got \"" +
       cfg.lightingMode + "\"");
+  }
+  if (!SimConfig::isValidSpatialRepMode(cfg.spatialRepMode)) {
+    throw std::runtime_error(
+      "simulation.spatial_rep_mode must be \"legacy\" or \"gaussianformer3d\", got \"" +
+      cfg.spatialRepMode + "\"");
   }
   if (!SimConfig::isValidWorldModelMode(cfg.worldModelMode)) {
     throw std::runtime_error(
@@ -318,19 +343,26 @@ SimConfig SimConfig::loadFromYaml(const std::string& path) {
     throw std::runtime_error("Invalid numeric bounds in perception.lewm_hjepa");
   }
   if (!(cfg.photonShotNoiseA >= 0.0f) || !(cfg.photonReadNoiseB >= 0.0f)) {
-        throw std::runtime_error("perception.photon_sensor noise parameters must be >= 0");
-    }
+    throw std::runtime_error("perception.photon_sensor noise parameters must be >= 0");
+  }
 
+  if (!cfg.v15PolicyPath.empty()) {
     std::filesystem::path polP(cfg.v15PolicyPath);
     if (!std::filesystem::exists(polP)) {
-        const auto relToCfg = std::filesystem::path(path).parent_path() / polP.filename();
-        polP = std::filesystem::exists(relToCfg) ? relToCfg : (std::filesystem::path(CYBERCAB_SOURCE_DIR) / cfg.v15PolicyPath);
+      const auto relToCfg =
+        std::filesystem::path(path).parent_path() / polP.filename();
+      polP = std::filesystem::exists(relToCfg)
+        ? relToCfg
+        : (std::filesystem::path(CYBERCAB_SOURCE_DIR) / cfg.v15PolicyPath);
     }
-    if (std::filesystem::exists(polP)) {
-        cfg.v15Policy = V15PolicyConfig::loadFromYaml(polP.string());
+    if (!std::filesystem::exists(polP)) {
+      throw std::runtime_error(
+        "v15_policy_path file not found: \"" + cfg.v15PolicyPath + "\"");
     }
+    cfg.v15Policy = V15PolicyConfig::loadFromYaml(polP.string());
+  }
 
-    return cfg;
+  return cfg;
 }
 
 } // namespace cybercab

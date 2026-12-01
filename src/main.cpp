@@ -10,78 +10,134 @@
 #include "sensors/CameraRigRenderer.hpp"
 #include "world/WorldEngine.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 namespace {
 
 struct CliArgs {
-    std::string configPath = "config/cybercab_sim.yaml";
-    bool headless = false;
-    int steps = 120;
-    std::string scenario = "nominal";
-    std::string tracePath;
-    std::string dumpDir;
-    std::string carDumpPath;
-    std::string resMode;
-    std::string pipelineVer;
+  std::string configPath = "config/cybercab_sim.yaml";
+  bool explicitConfig = false;
+  bool headless = false;
+  int steps = 120;
+  std::string scenario = "nominal";
+  std::string tracePath;
+  std::string dumpDir;
+  std::string carDumpPath;
+  std::string resMode;
+  std::string pipelineVer;
   std::string lightingMode;
   std::string spatialRepMode;
   std::string worldModelMode;
   std::string worldModelWeights;
 };
 
-CliArgs parseArgs(int argc, char** argv) {
-    CliArgs args;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "--config" && i + 1 < argc) args.configPath = argv[++i];
-        else if (a == "--headless") args.headless = true;
-        else if (a == "--steps" && i + 1 < argc) args.steps = std::atoi(argv[++i]);
-        else if (a == "--scenario" && i + 1 < argc) args.scenario = argv[++i];
-        else if (a == "--trace" && i + 1 < argc) args.tracePath = argv[++i];
-        else if (a == "--dump-dir" && i + 1 < argc) args.dumpDir = argv[++i];
-        else if (a == "--car-dump" && i + 1 < argc) args.carDumpPath = argv[++i];
-        else if (a == "--res" && i + 1 < argc) args.resMode = argv[++i];
-        else if (a == "--pipeline" && i + 1 < argc) args.pipelineVer = argv[++i];
-    else if (a == "--lighting" && i + 1 < argc) args.lightingMode = argv[++i];
-    else if (a == "--spatial-rep" && i + 1 < argc) args.spatialRepMode = argv[++i];
-    else if (a == "--world-model" && i + 1 < argc) args.worldModelMode = argv[++i];
-    else if (a == "--world-model-weights" && i + 1 < argc) args.worldModelWeights = argv[++i];
-        else if (a == "--help" || a == "-h") {
-          std::cout
-            << "Usage: cybercab_sim [--config path.yaml] [--pipeline v14|v15]"
-            << " [--spatial-rep legacy|gaussianformer3d]"
-            << " [--world-model legacy|lewm|hjepa] [--world-model-weights path.bin]"
-            << " [--lighting day|night_glare] [--headless] [--steps N] "
-            << "[--scenario nominal|jaywalk|occluded|hardbrake|soil_front|"
-            << "siren] [--trace out.jsonl] [--dump-dir dir]"
-            << " [--car-dump out.bmp]"
-            << " [--res half|full|cybercab_binned|cybercab]\n";
-            std::exit(0);
-        }
-    }
-    return args;
+bool isValidScenario(const std::string& scenario) {
+  static constexpr const char* kValid[] = {
+    "", "nominal", "default", "none", "jaywalk", "occluded",
+    "hardbrake", "soil_front", "soil_mrm", "siren", "red_light"};
+  for (const char* valid : kValid) {
+    if (scenario == valid) return true;
+  }
+  return false;
 }
 
-void applyScenario(const std::string& scenario, cybercab::SimConfig& cfg, cybercab::WorldEngine& world) {
-    if (scenario == "jaywalk") {
-        world.triggerJaywalkerCutIn();
-    } else if (scenario == "occluded") {
-        world.triggerOccludedDartOut();
-    } else if (scenario == "hardbrake") {
-        world.triggerLeadHardBrake();
-    } else if (scenario == "soil_front") {
-        cfg.cameras[0].soiled = true;
-        cfg.cameras[2].soiled = true;
-        cfg.cameras[3].soiled = true;
-    } else if (scenario == "siren") {
-        world.triggerEmergencySiren();
+CliArgs parseArgs(int argc, char** argv) {
+  CliArgs args;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    auto requireVal = [&](const std::string& flag) -> std::string {
+      if (i + 1 >= argc) {
+        throw std::runtime_error("Missing value for CLI flag " + flag);
+      }
+      return argv[++i];
+    };
+    if (a == "--config") {
+      args.configPath = requireVal(a);
+      args.explicitConfig = true;
+    } else if (a == "--headless") {
+      args.headless = true;
+    } else if (a == "--steps") {
+      const std::string val = requireVal(a);
+      char* end = nullptr;
+      errno = 0;
+      const long parsed = std::strtol(val.c_str(), &end, 10);
+      if (errno != 0 || end == val.c_str() || *end != '\0' ||
+          parsed <= 0 || parsed > 1000000) {
+        throw std::runtime_error(
+          "--steps must be a positive integer, got \"" + val + "\"");
+      }
+      args.steps = static_cast<int>(parsed);
+    } else if (a == "--scenario") {
+      args.scenario = requireVal(a);
+      if (!isValidScenario(args.scenario)) {
+        throw std::runtime_error(
+          "--scenario must be nominal|jaywalk|occluded|hardbrake|"
+          "soil_front|soil_mrm|siren|red_light, got \"" + args.scenario + "\"");
+      }
+    } else if (a == "--trace") {
+      args.tracePath = requireVal(a);
+    } else if (a == "--dump-dir") {
+      args.dumpDir = requireVal(a);
+    } else if (a == "--car-dump") {
+      args.carDumpPath = requireVal(a);
+    } else if (a == "--res") {
+      args.resMode = requireVal(a);
+    } else if (a == "--pipeline") {
+      args.pipelineVer = requireVal(a);
+    } else if (a == "--lighting") {
+      args.lightingMode = requireVal(a);
+    } else if (a == "--spatial-rep") {
+      args.spatialRepMode = requireVal(a);
+    } else if (a == "--world-model") {
+      args.worldModelMode = requireVal(a);
+    } else if (a == "--world-model-weights") {
+      args.worldModelWeights = requireVal(a);
+    } else if (a == "--help" || a == "-h") {
+      std::cout
+        << "Usage: cybercab_sim [--config path.yaml] [--pipeline v14|v15]"
+        << " [--spatial-rep legacy|gaussianformer3d]"
+        << " [--world-model legacy|lewm|hjepa] [--world-model-weights path.bin]"
+        << " [--lighting day|night_glare] [--headless] [--steps N] "
+        << "[--scenario nominal|jaywalk|occluded|hardbrake|soil_front|"
+        << "soil_mrm|siren|red_light] [--trace out.jsonl] [--dump-dir dir]"
+        << " [--car-dump out.bmp]"
+        << " [--res half|full|cybercab_binned|cybercab]\n";
+      std::exit(0);
+    } else {
+      throw std::runtime_error("Unknown CLI argument: \"" + a + "\"");
     }
+  }
+  return args;
+}
+
+void applyScenario(const std::string& scenario, cybercab::SimConfig& cfg,
+                   cybercab::WorldEngine& world) {
+  if (scenario == "jaywalk") {
+    world.triggerJaywalkerCutIn();
+  } else if (scenario == "occluded") {
+    world.triggerOccludedDartOut();
+  } else if (scenario == "hardbrake") {
+    world.triggerLeadHardBrake();
+  } else if (scenario == "soil_front") {
+    cfg.cameras[0].soiled = true;
+    cfg.cameras[2].soiled = true;
+    cfg.cameras[3].soiled = true;
+  } else if (scenario == "soil_mrm") {
+    for (int c = 0; c < 5 && c < static_cast<int>(cfg.cameras.size()); ++c) {
+      cfg.cameras[static_cast<size_t>(c)].soiled = true;
+    }
+  } else if (scenario == "siren") {
+    world.triggerEmergencySiren();
+  } else if (scenario == "red_light") {
+    world.setForcedRedSignal(true);
+  }
 }
 
 } // namespace
@@ -90,6 +146,10 @@ int main(int argc, char** argv) {
     try {
         const CliArgs args = parseArgs(argc, argv);
         const std::string resolvedCfg = cybercab::resolveAssetPath(args.configPath);
+        if (args.explicitConfig && !std::filesystem::exists(resolvedCfg)) {
+          throw std::runtime_error(
+            "--config file does not exist: \"" + args.configPath + "\"");
+        }
         cybercab::SimConfig cfg = std::filesystem::exists(resolvedCfg)
                                 ? cybercab::SimConfig::loadFromYaml(resolvedCfg)
                                 : cybercab::SimConfig::defaultConfig();
@@ -125,7 +185,19 @@ int main(int argc, char** argv) {
         if (!cybercab::SimConfig::isValidWorldModelMode(cfg.worldModelMode)) {
             throw std::runtime_error("world_model_mode must be legacy|lewm|hjepa, got \"" + cfg.worldModelMode + "\"");
         }
-        if (!args.worldModelWeights.empty()) cfg.wmSota.weightsPath = args.worldModelWeights;
+        if (!args.worldModelWeights.empty()) {
+          const std::string resolvedWeights =
+            cybercab::resolveAssetPath(args.worldModelWeights);
+          if (std::filesystem::exists(resolvedWeights)) {
+            cfg.wmSota.weightsPath = resolvedWeights;
+          } else if (std::filesystem::exists(args.worldModelWeights)) {
+            cfg.wmSota.weightsPath = args.worldModelWeights;
+          } else {
+            throw std::runtime_error(
+              "--world-model-weights file does not exist: \"" +
+              args.worldModelWeights + "\"");
+          }
+        }
     if (!args.lightingMode.empty()) {
       if (args.lightingMode != "day" && args.lightingMode != "night_glare") {
         throw std::runtime_error(
@@ -136,6 +208,7 @@ int main(int argc, char** argv) {
     }
 
         cybercab::WorldEngine world(cfg);
+        applyScenario(args.scenario, cfg, world);
         cybercab::VulkanContext ctx;
         cybercab::CameraRigRenderer rig;
         cybercab::PerceptionPipeline perception(cfg);
@@ -145,7 +218,8 @@ int main(int argc, char** argv) {
 
         if (!args.tracePath.empty()) {
             if (!tracer.open(args.tracePath)) {
-                std::cerr << "Warning: failed to open trace file " << args.tracePath << "\n";
+              std::cerr << "[WARN] Failed to open trace file: "
+                        << args.tracePath << "\n";
             }
         }
         if (!args.dumpDir.empty()) {
@@ -163,7 +237,6 @@ int main(int argc, char** argv) {
             perception.init(ctx, rig);
             profiler.init(ctx, 64);
 
-            applyScenario(args.scenario, cfg, world);
             if (!args.carDumpPath.empty()) {
                 rig.dumpEgoShowcaseBMP(world, args.carDumpPath);
             }
@@ -224,8 +297,6 @@ int main(int argc, char** argv) {
         profiler.init(ctx, 64);
         std::cout << "Vulkan Interactive GPU: " << ctx.deviceName() << "\n";
 
-        applyScenario(args.scenario, cfg, world);
-
         cybercab::ViewerToggleState toggles;
         toggles.showShadows = cfg.occEnableShadows;
         if (cfg.initialViewMode == "fsd") toggles.viewMode = cybercab::ViewMode::FsdVoxel;
@@ -266,7 +337,7 @@ int main(int argc, char** argv) {
         ctx.cleanup();
         return 0;
     } catch (const std::exception& e) {
-        std::cerr << "Fatal error: " << e.what() << "\n";
-        return 1;
+      std::cerr << "[ERROR] " << e.what() << "\n";
+      return EXIT_FAILURE;
     }
 }

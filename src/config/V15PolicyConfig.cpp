@@ -1,5 +1,6 @@
 #include "config/V15PolicyConfig.hpp"
 #include <yaml-cpp/yaml.h>
+#include <cmath>
 #include <stdexcept>
 
 namespace cybercab {
@@ -87,14 +88,26 @@ V15PolicyConfig V15PolicyConfig::loadFromYaml(const std::string& path) {
     rdF(n, "speed_backoff_ratio", c.speedBackoffRatio);
     rdF(n, "speed_backoff_cost", c.speedBackoffCost);
   }
-  if (c.minLaneAbsM <= 0.0f || c.minLaneAbsM >= c.maxLaneAbsM ||
+  const bool finitePol =
+    std::isfinite(c.minLaneAbsM) && std::isfinite(c.maxLaneAbsM) &&
+    std::isfinite(c.laneCenterAbsM) && std::isfinite(c.minLookaheadM) &&
+    std::isfinite(c.latentSurpriseScale) && std::isfinite(c.maxLatAccelMs2) &&
+    std::isfinite(c.obbHullSampleScale) && std::isfinite(c.minHardAebDistM) &&
+    std::isfinite(c.aebRssFrac) && std::isfinite(c.gaussianOccThresh) &&
+    std::isfinite(c.gaussianSafetyStopProb) &&
+    std::isfinite(c.speedBackoffRatio) &&
+    std::isfinite(c.autoshiftMinRearClearM) &&
+    std::isfinite(c.autoshiftReverseSpeedMs);
+  if (!finitePol || c.minLaneAbsM <= 0.0f || c.minLaneAbsM >= c.maxLaneAbsM ||
       c.laneCenterAbsM < c.minLaneAbsM || c.laneCenterAbsM > c.maxLaneAbsM ||
-      c.latentSurpriseScale <= 0.0f || c.maxLatAccelMs2 <= 0.0f ||
-      c.obbHullSampleScale <= 0.0f || c.minHardAebDistM <= 0.0f ||
-      c.aebRssFrac <= 0.0f || c.aebRssFrac > 1.0f ||
-      c.gaussianOccThresh <= 0.0f || c.gaussianOccThresh >= 1.0f ||
-      c.gaussianSafetyStopProb <= 0.0f || c.gaussianSafetyStopProb >= 1.0f ||
-      c.speedBackoffRatio <= 0.0f || c.speedBackoffRatio > 1.0f) {
+      c.minLookaheadM <= 0.0f || c.latentSurpriseScale <= 0.0f ||
+      c.maxLatAccelMs2 <= 0.0f || c.obbHullSampleScale <= 0.0f ||
+      c.minHardAebDistM <= 0.0f || c.aebRssFrac <= 0.0f ||
+      c.aebRssFrac > 1.0f || c.gaussianOccThresh <= 0.0f ||
+      c.gaussianOccThresh >= 1.0f || c.gaussianSafetyStopProb <= 0.0f ||
+      c.gaussianSafetyStopProb >= 1.0f || c.speedBackoffRatio <= 0.0f ||
+      c.speedBackoffRatio > 1.0f || c.autoshiftMinRearClearM <= 0.0f ||
+      c.autoshiftReverseSpeedMs >= 0.0f || c.autoshiftReverseSpeedMs < -5.0f) {
     throw std::runtime_error("Invalid numeric bounds in V15PolicyConfig YAML");
   }
   return c;

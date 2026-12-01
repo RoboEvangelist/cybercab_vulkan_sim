@@ -39,24 +39,25 @@ bool nearExistingGaussian(const SpatialHashIndex3D& gaussianHash,
                           const Vec3& pos,
                           float radiusM,
                           SemanticClass sem) {
-    const float rSq = radiusM * radiusM;
-    bool found = false;
-    const float searchRad = std::max(radiusM, kMaxClusterExtentM);
-    gaussianHash.forEachNeighbor(pos.x, pos.z, searchRad, [&](int idx) {
-        const auto& g = existing[static_cast<size_t>(idx)];
-        const SemanticClass gSem = g.argmaxSemantic();
-        if (gSem != sem && !areVoxelClassesMergeable(gSem, sem)) return true;
-        const float dx = g.mean.x - pos.x;
-        const float dy = g.mean.y - pos.y;
-        const float dz = g.mean.z - pos.z;
-        const float scaleR = std::max(radiusM, kTrackDuplicateRadScale * std::max(g.scale.x, g.scale.z));
-        if ((dx * dx + dy * dy + dz * dz) <= std::max(rSq, scaleR * scaleR)) {
-            found = true;
-            return false;
-        }
-        return true;
-    });
-    return found;
+  const float rSq = radiusM * radiusM;
+  bool found = false;
+  const float searchRad = std::max(radiusM, kMaxClusterExtentM);
+  gaussianHash.forEachNeighbor(pos.x, pos.z, searchRad, [&](int idx) {
+    const auto& g = existing[static_cast<size_t>(idx)];
+    const SemanticClass gSem = g.argmaxSemantic();
+    if (gSem != sem && !areVoxelClassesMergeable(gSem, sem)) return true;
+    const float dx = g.mean.x - pos.x;
+    const float dy = g.mean.y - pos.y;
+    const float dz = g.mean.z - pos.z;
+    const float dupScale = g.fromTrack ? 1.55f : kTrackDuplicateRadScale;
+    const float scaleR = std::max(radiusM, dupScale * std::max(g.scale.x, g.scale.z));
+    if ((dx * dx + dy * dy + dz * dz) <= std::max(rSq, scaleR * scaleR)) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
 }
 
 } // namespace

@@ -213,6 +213,7 @@ add_executable(cybercab_tests
     tests/test_sota_lewm_hjepa_openset.cpp
     tests/test_gaussian_overlay_mesh.cpp
     tests/test_fmea_phase1_phase2_regressions.cpp
+    tests/test_fmea_phase3_phase5_regressions.cpp
 )
 add_dependencies(cybercab_tests compile_shaders)
 target_link_libraries(cybercab_tests PRIVATE

@@ -1,8 +1,27 @@
 #include "core/VulkanBuffer.hpp"
 #include "core/VulkanUtils.hpp"
+#include <algorithm>
 #include <cstring>
 
 namespace cybercab {
+namespace {
+
+VkMappedMemoryRange makeAlignedMappedRange(VkDeviceMemory memory,
+                                           VkDeviceSize bufSize,
+                                           VkDeviceSize atom,
+                                           VkDeviceSize offset,
+                                           VkDeviceSize bytes) {
+  const VkDeviceSize alignedOff = (atom > 0) ? (offset - (offset % atom)) : 0;
+  const VkDeviceSize alignedEnd =
+    (atom > 0) ? std::min(bufSize, ((offset + bytes + atom - 1) / atom) * atom)
+               : bufSize;
+  const VkDeviceSize rangeBytes =
+    (alignedEnd >= bufSize) ? VK_WHOLE_SIZE : (alignedEnd - alignedOff);
+  return {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory, alignedOff,
+          rangeBytes};
+}
+
+} // namespace
 
 VulkanBuffer::~VulkanBuffer() {
     destroy();
@@ -124,10 +143,11 @@ void VulkanBuffer::upload(const void* data, VkDeviceSize bytes, VkDeviceSize off
         void* p = map();
         std::memcpy(static_cast<char*>(p) + offset, data, bytes);
         if ((memProps_ & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
-            const VkDeviceSize atom = ctx_->deviceProperties().limits.nonCoherentAtomSize;
-            const VkDeviceSize alignedOff = (atom > 0) ? (offset - (offset % atom)) : 0;
-            VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory_, alignedOff, VK_WHOLE_SIZE};
-            vkFlushMappedMemoryRanges(ctx_->device(), 1, &range);
+          const VkDeviceSize atom =
+            ctx_->deviceProperties().limits.nonCoherentAtomSize;
+          const VkMappedMemoryRange range =
+            makeAlignedMappedRange(memory_, size_, atom, offset, bytes);
+          vkFlushMappedMemoryRanges(ctx_->device(), 1, &range);
         }
         return;
     }
@@ -153,10 +173,11 @@ void VulkanBuffer::download(void* dst, VkDeviceSize bytes, VkDeviceSize offset) 
             VK_CHECK(vkMapMemory(ctx_->device(), memory_, 0, size_, 0, &p));
         }
         if ((memProps_ & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
-            const VkDeviceSize atom = ctx_->deviceProperties().limits.nonCoherentAtomSize;
-            const VkDeviceSize alignedOff = (atom > 0) ? (offset - (offset % atom)) : 0;
-            VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory_, alignedOff, VK_WHOLE_SIZE};
-            vkInvalidateMappedMemoryRanges(ctx_->device(), 1, &range);
+          const VkDeviceSize atom =
+            ctx_->deviceProperties().limits.nonCoherentAtomSize;
+          const VkMappedMemoryRange range =
+            makeAlignedMappedRange(memory_, size_, atom, offset, bytes);
+          vkInvalidateMappedMemoryRanges(ctx_->device(), 1, &range);
         }
         std::memcpy(dst, static_cast<const char*>(p) + offset, bytes);
         if (!mapped_) {
