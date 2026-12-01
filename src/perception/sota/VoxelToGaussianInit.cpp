@@ -1,6 +1,7 @@
 #include "perception/sota/VoxelToGaussianInit.hpp"
 
 #include "perception/BEVFormer.hpp"
+#include "perception/GaussianSpatialFilter.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,7 +50,9 @@ bool nearExistingGaussian(const SpatialHashIndex3D& gaussianHash,
     const float dx = g.mean.x - pos.x;
     const float dy = g.mean.y - pos.y;
     const float dz = g.mean.z - pos.z;
-    const float dupScale = g.fromTrack ? 1.55f : kTrackDuplicateRadScale;
+    const float dupScale = g.fromTrack
+      ? ((gSem == SemanticClass::Vehicle) ? 1.85f : 1.55f)
+      : kTrackDuplicateRadScale;
     const float scaleR = std::max(radiusM, dupScale * std::max(g.scale.x, g.scale.z));
     if ((dx * dx + dy * dy + dz * dz) <= std::max(rSq, scaleR * scaleR)) {
       found = true;
@@ -58,6 +61,21 @@ bool nearExistingGaussian(const SpatialHashIndex3D& gaussianHash,
     return true;
   });
   return found;
+}
+
+bool isNearActiveVehicleTrackXZ(const std::vector<Track3D>& tracks,
+                                float wx,
+                                float wz,
+                                float radiusM) {
+  for (const auto& tr : tracks) {
+    if (!isConfirmedVehicleTrack(tr)) {
+      continue;
+    }
+    if (std::hypot(wx - tr.worldPos.x, wz - tr.worldPos.z) <= radiusM) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace
@@ -159,25 +177,43 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
     };
 
     // 1. Seed tracked dynamic actors first so salient traffic participants never get dropped.
+    const Mat4 isoFromWorld = BEVFormer::worldFromIsoEgo(ego).inverseRigid();
     for (const auto& tr : tracks) {
-        if (outGaussians.size() >= cap) break;
-        if (tr.state == TrackState::Removed) continue;
-        Gaussian3DPrimitive g = makeSeedFromTrack(tr, kNumGaussianSemClasses);
-        if (hasPrev) applyTemporalPrior(gfCfg, prevHash_, *prevGaussians, g);
-        pushGaussian(g);
+      if (outGaussians.size() >= cap) break;
+      if (tr.state == TrackState::Removed ||
+          isUnconfirmedOffRoadVehicleTrack(isoFromWorld, tr)) {
+        continue;
+      }
+      Gaussian3DPrimitive g = makeSeedFromTrack(tr, kNumGaussianSemClasses);
+      if (hasPrev) applyTemporalPrior(gfCfg, prevHash_, *prevGaussians, g);
+      pushGaussian(g);
     }
 
     // 2. Cluster non-empty active 3D voxels via O(1) spatial hash lookup.
+    ForegroundSignConeFilter signFilter;
+    signFilter.build(voxels);
+    GroundedStaticColumnFilter groundCols;
+    groundCols.build(cfg, cfg.bevNx, cfg.bevNy, voxels);
+    TrackedVehicleRayFilter vehRayFilter;
+    vehRayFilter.build(ego, tracks);
+    auto shouldRejectVoxel = [&](const ActiveVoxel& v) -> bool {
+      return signFilter.isRadialSignBleed(v) ||
+             groundCols.isDetachedHighStatic(cfg, cfg.bevNx, cfg.bevNy, v) ||
+             vehRayFilter.isVehicleRaySmear(v) ||
+             !shouldSeedVoxelForGaussian(v, gfCfg.minInitConf);
+    };
     if (visitedScratch_.capacity() < voxels.size()) {
-        visitedScratch_.reserve(voxels.size());
+      visitedScratch_.reserve(voxels.size());
     }
     visitedScratch_.assign(voxels.size(), 0u);
     voxelHash_.reset(voxels.size(), std::max(0.75f, gfCfg.mergeRadiusM));
     for (size_t i = 0u; i < voxels.size(); ++i) {
-        const auto& v = voxels[i];
-        if (v.sem == SemanticClass::Empty || v.sem == SemanticClass::OccShadow) continue;
-        if (v.confidence < gfCfg.minInitConf) continue;
-        voxelHash_.insert(static_cast<int>(i), v.wx, v.wz);
+      const auto& v = voxels[i];
+      if (shouldRejectVoxel(v)) {
+        visitedScratch_[i] = 1u;
+        continue;
+      }
+      voxelHash_.insert(static_cast<int>(i), v.wx, v.wz);
     }
 
     const float mergeRadSq = gfCfg.mergeRadiusM * gfCfg.mergeRadiusM;
@@ -187,8 +223,9 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
     for (size_t i = 0; i < voxels.size() && outGaussians.size() < cap; ++i) {
       if (visitedScratch_[i] != 0u) continue;
       const auto& seed = voxels[i];
-      if (seed.sem == SemanticClass::Empty || seed.sem == SemanticClass::OccShadow) continue;
-      if (seed.confidence < gfCfg.minInitConf) continue;
+      if (shouldRejectVoxel(seed)) {
+        continue;
+      }
       const bool highPrioritySeed =
         (seed.sem == SemanticClass::Pedestrian) ||
         (seed.egoX > -2.0f && std::abs(seed.egoY) < 4.5f);
@@ -237,6 +274,17 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
         if (classWeight[c] > classWeight[domCls]) domCls = c;
       }
       const SemanticClass domSem = static_cast<SemanticClass>(domCls);
+      if (voxels.size() > 24u && domSem == SemanticClass::Static) {
+        const bool isolatedHighOrOffRoad =
+          (seed.wy > 2.0f || seed.egoX <= -1.5f || std::abs(seed.egoY) >= 4.6f);
+        if (isolatedHighOrOffRoad && clusterCount < 2) {
+          continue;
+        }
+        if ((mean.y > 1.35f || std::abs(seed.egoY) >= 4.6f) &&
+            isNearActiveVehicleTrackXZ(tracks, mean.x, mean.z, 4.2f)) {
+          continue;
+        }
+      }
       if (nearExistingGaussian(gaussianHash_, outGaussians, mean, 0.75f * gfCfg.mergeRadiusM, domSem)) {
         continue;
       }
@@ -268,51 +316,63 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
     }
   }
 
-    // 3. Backfill persistent static spatial memory structures not already covered above.
-    const float staticOccThresh = std::min(0.35f, gfCfg.minVoxelOccProb);
-    if (staticCells && staticNx > 0 && staticNy > 0 &&
-        static_cast<int>(staticCells->size()) == staticNx * staticNy) {
-        const Mat4 wFromIso = BEVFormer::worldFromIsoEgo(ego);
-        const float cellDx = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(staticNx);
-        const float cellDy = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(staticNy);
-        // Prioritize forward roadside locked structures (matching v15 fusion) before behind-ego cells.
-        for (int pass = 0; pass < 3 && outGaussians.size() < cap; ++pass) {
-            for (int iy = 0; iy < staticNy && outGaussians.size() < cap; ++iy) {
-                const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * cellDy;
-                for (int ix = 0; ix < staticNx && outGaussians.size() < cap; ++ix) {
-                    const auto& c = (*staticCells)[static_cast<size_t>(iy) * staticNx + ix];
-                    if (c.featConf.x < staticOccThresh || c.featConf.w < kStaticCellMinConf) continue;
-                    const bool isLocked = (c.meta.z > 0.5f);
-                    const float xIso = cfg.bevMinX + (static_cast<float>(ix) + 0.5f) * cellDx;
-                    const bool isFwdRoadside = (xIso > 0.0f && std::abs(yIso) > 2.2f);
-                    const int cellPass = !isLocked ? 2 : (isFwdRoadside ? 0 : 1);
-                    if (cellPass != pass) continue;
-                    const int rawSem = static_cast<int>(std::lround(c.featConf.z));
-                    const SemanticClass sem = (rawSem == static_cast<int>(SemanticClass::SignalSign))
-                        ? SemanticClass::SignalSign : SemanticClass::Static;
-                    const Vec3 wp = wFromIso.transformPoint({xIso, yIso, 0.0f});
-                    const float h = std::max(kStaticCellMinHeightM, c.featConf.y);
-                    const Vec3 center{wp.x, 0.5f * h, wp.z};
-                    if (!isLocked &&
-                        nearExistingGaussian(gaussianHash_, outGaussians, center, gfCfg.mergeRadiusM, sem)) {
-                        continue;
-                    }
+  // 3. Backfill corroborated locked static memory structures not already covered.
+  const float staticOccThresh = std::max(0.45f, std::min(0.35f, gfCfg.minVoxelOccProb));
+  if (staticCells && staticNx > 0 && staticNy > 0 &&
+      static_cast<int>(staticCells->size()) == staticNx * staticNy) {
+    BevSupportMask support;
+    support.buildFromVoxelsShadowsAndTracks(
+      cfg, staticNx, staticNy, ego, voxels, nullptr, tracks, signFilter);
+    const Mat4 wFromIso = BEVFormer::worldFromIsoEgo(ego);
+    const float cellDx = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(staticNx);
+    const float cellDy = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(staticNy);
+    // Prioritize forward roadside locked structures before behind-ego cells.
+    for (int pass = 0; pass < 2 && outGaussians.size() < cap; ++pass) {
+      for (int iy = 0; iy < staticNy && outGaussians.size() < cap; ++iy) {
+        const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * cellDy;
+        for (int ix = 0; ix < staticNx && outGaussians.size() < cap; ++ix) {
+          const auto& c = (*staticCells)[static_cast<size_t>(iy) * staticNx + ix];
+          if (c.meta.z <= 0.5f || c.featConf.x < staticOccThresh ||
+              c.featConf.w < 0.78f) {
+            continue;
+          }
+          const float xIso = cfg.bevMinX + (static_cast<float>(ix) + 0.5f) * cellDx;
+          if (std::abs(yIso) <= 2.4f) continue;
+          const int cellPass = (xIso > 0.0f) ? 0 : 1;
+          if (cellPass != pass) continue;
+          if (!support.hasSupport(ix, iy, staticNx, staticNy)) continue;
 
-                    Gaussian3DPrimitive g{};
-                    g.mean = center;
-                    g.scale = {kStaticCellHalfExtentXZ, 0.5f * h, kStaticCellHalfExtentXZ};
-                    g.rot = egoYawRot;
-                    g.confidence = clampf(c.featConf.w, 0.0f, 1.0f);
-                    g.opacity = clampf(kStaticCellOpacityBase + kStaticCellOpacityGain * g.confidence,
-                                       kMinGaussianOpacity, kMaxGaussianOpacity);
-                    g.fromStaticMem = true;
-                    g.staticMemLocked = isLocked;
-                    seedSemanticLogits(g, sem, g.confidence);
-                    pushGaussian(g);
-                }
-            }
+          const int rawSem = static_cast<int>(std::lround(c.featConf.z));
+          const SemanticClass sem = (rawSem == static_cast<int>(SemanticClass::SignalSign))
+            ? SemanticClass::SignalSign
+            : SemanticClass::Static;
+          const Vec3 wp = wFromIso.transformPoint({xIso, yIso, 0.0f});
+          if (sem == SemanticClass::Static &&
+              isNearActiveVehicleTrackXZ(tracks, wp.x, wp.z, 4.5f)) {
+            continue;
+          }
+          const float h = std::max(kStaticCellMinHeightM, c.featConf.y);
+          const Vec3 center{wp.x, 0.5f * h, wp.z};
+          const float dedupRad = std::max(1.35f, gfCfg.mergeRadiusM * 1.6f);
+          if (nearExistingGaussian(gaussianHash_, outGaussians, center, dedupRad, sem)) {
+            continue;
+          }
+
+          Gaussian3DPrimitive g{};
+          g.mean = center;
+          g.scale = {kStaticCellHalfExtentXZ, 0.5f * h, kStaticCellHalfExtentXZ};
+          g.rot = egoYawRot;
+          g.confidence = clampf(c.featConf.w, 0.0f, 1.0f);
+          g.opacity = clampf(kStaticCellOpacityBase + kStaticCellOpacityGain * g.confidence,
+                             kMinGaussianOpacity, kMaxGaussianOpacity);
+          g.fromStaticMem = true;
+          g.staticMemLocked = true;
+          seedSemanticLogits(g, sem, g.confidence);
+          pushGaussian(g);
         }
+      }
     }
+  }
 
     return static_cast<uint32_t>(outGaussians.size());
 }
