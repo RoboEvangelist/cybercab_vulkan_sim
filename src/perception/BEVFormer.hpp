@@ -17,7 +17,8 @@ public:
     ~BEVFormer();
 
     void init(const VulkanContext& ctx, const SimConfig& cfg,
-              const VulkanBuffer& encMemorySSBO, const VulkanBuffer& soilPatchSSBO);
+              const VulkanBuffer& encMemorySSBO, const VulkanBuffer& soilPatchSSBO,
+              bool forceHostPillars = false);
     void resetHistory();
     void destroy();
 

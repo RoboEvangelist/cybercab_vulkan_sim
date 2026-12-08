@@ -36,6 +36,12 @@ struct CliArgs {
   std::string spatialRepMode;
   std::string worldModelMode;
   std::string worldModelWeights;
+  std::string soilMode;
+  std::string frontEndMode;
+  std::string detectorMode;
+  std::string trackerMode;
+  std::string bevMode;
+  std::string plannerMode;
 };
 
 bool isValidScenario(const std::string& scenario) {
@@ -99,15 +105,28 @@ CliArgs parseArgs(int argc, char** argv) {
       args.worldModelMode = requireVal(a);
     } else if (a == "--world-model-weights") {
       args.worldModelWeights = requireVal(a);
+    } else if (a == "--soil") {
+      args.soilMode = requireVal(a);
+    } else if (a == "--frontend") {
+      args.frontEndMode = requireVal(a);
+    } else if (a == "--detector") {
+      args.detectorMode = requireVal(a);
+    } else if (a == "--tracker") {
+      args.trackerMode = requireVal(a);
+    } else if (a == "--bev") {
+      args.bevMode = requireVal(a);
+    } else if (a == "--planner") {
+      args.plannerMode = requireVal(a);
     } else if (a == "--help" || a == "-h") {
       std::cout
         << "Usage: cybercab_sim [--config path.yaml] [--pipeline v14|v15]"
-        << " [--spatial-rep auto|gaussians|legacy|gaussianformer3d]"
-        << " [--world-model legacy|lewm|hjepa] [--world-model-weights path.bin]"
-        << " [--lighting day|night_glare] [--headless] [--steps N] "
-        << "[--scenario nominal|jaywalk|occluded|hardbrake|soil_front|"
-        << "soil_mrm|siren|red_light] [--trace out.jsonl] [--dump-dir dir]"
-        << " [--car-dump out.bmp]"
+        << " [--soil auto|gpu_soil] [--frontend auto|none|v15_photon_plucker]"
+        << " [--detector auto|rtdetr] [--tracker auto|bytetrack]"
+        << " [--bev auto|bevformer] [--spatial-rep auto|gaussians|legacy|gaussianformer3d]"
+        << " [--world-model auto|legacy|lewm|hjepa] [--planner auto|quintic_rss|autoreg]"
+        << " [--world-model-weights path.bin] [--lighting day|night_glare] [--headless] [--steps N]"
+        << " [--scenario nominal|jaywalk|occluded|hardbrake|soil_front|soil_mrm|siren|red_light]"
+        << " [--trace out.jsonl] [--dump-dir dir] [--car-dump out.bmp]"
         << " [--res half|full|cybercab_binned|cybercab]\n";
       std::exit(0);
     } else {
@@ -187,8 +206,22 @@ int main(int argc, char** argv) {
             cfg.worldModelMode = args.worldModelMode;
         }
         if (!cybercab::SimConfig::isValidWorldModelMode(cfg.worldModelMode)) {
-            throw std::runtime_error("world_model_mode must be legacy|lewm|hjepa, got \"" + cfg.worldModelMode + "\"");
+            throw std::runtime_error("world_model_mode invalid: \"" + cfg.worldModelMode + "\"");
         }
+        auto applyCliStage = [](const char* flag, const std::string& val,
+                                bool (*validFn)(const std::string&), std::string& dst) {
+          if (val.empty()) return;
+          if (!validFn(val)) {
+            throw std::runtime_error(std::string("Invalid value for ") + flag + ": \"" + val + "\"");
+          }
+          dst = val;
+        };
+        applyCliStage("--soil", args.soilMode, cybercab::SimConfig::isValidSoilMode, cfg.soilMode);
+        applyCliStage("--frontend", args.frontEndMode, cybercab::SimConfig::isValidFrontEndMode, cfg.frontEndMode);
+        applyCliStage("--detector", args.detectorMode, cybercab::SimConfig::isValidDetectorMode, cfg.detectorMode);
+        applyCliStage("--tracker", args.trackerMode, cybercab::SimConfig::isValidTrackerMode, cfg.trackerMode);
+        applyCliStage("--bev", args.bevMode, cybercab::SimConfig::isValidBevMode, cfg.bevMode);
+        applyCliStage("--planner", args.plannerMode, cybercab::SimConfig::isValidPlannerMode, cfg.plannerMode);
         if (!args.worldModelWeights.empty()) {
           const std::string resolvedWeights =
             cybercab::resolveAssetPath(args.worldModelWeights);

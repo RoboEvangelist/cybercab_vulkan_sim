@@ -65,7 +65,8 @@ Mat4 BEVFormer::worldFromIsoEgo(const EgoState& ego) {
 }
 
 void BEVFormer::init(const VulkanContext& ctx, const SimConfig& cfg,
-                     const VulkanBuffer& encMemorySSBO, const VulkanBuffer& soilPatchSSBO) {
+                     const VulkanBuffer& encMemorySSBO, const VulkanBuffer& soilPatchSSBO,
+                     bool forceHostPillars) {
     destroy();
     ctx_ = &ctx;
     nx_ = cfg.bevNx;
@@ -107,7 +108,7 @@ void BEVFormer::init(const VulkanContext& ctx, const SimConfig& cfg,
     prevBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     warpedBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     warpedBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    const bool hostPillars = cfg.isPureGaussian();
+    const bool hostPillars = cfg.isPureGaussian() || forceHostPillars;
     if (hostPillars) {
       currBevFeatSSBO_.createHostReadback(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
       pillarHeightSSBO_.createHostReadback(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
