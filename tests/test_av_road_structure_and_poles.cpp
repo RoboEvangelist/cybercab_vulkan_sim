@@ -28,7 +28,10 @@ constexpr double kMaxLatErrM = 0.35, kMinObsCells = 400.0, kMinRoadRec = 0.80;
 SimConfig mkRoadCfg(const char* v, const char* m) {
   SimConfig c =
     SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
-  c.pipelineVersion = v; c.initialResMode = m; return c;
+  c.pipelineVersion = v;
+  c.spatialRepMode = "legacy";
+  c.initialResMode = m;
+  return c;
 }
 
 void clearDynamicAgents(WorldEngine& w) {

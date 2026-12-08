@@ -31,14 +31,18 @@ constexpr float kTeslaHz = 36.0f, kDetR = 44.0f;
 struct SimRig {
   VulkanContext& ctx; SimConfig cfg; WorldEngine w; CameraRigRenderer r;
   PerceptionPipeline p; TrajectoryPlanner pl;
-  SimRig(VulkanContext& c, const char* v, const char* m)
-    : ctx(c), cfg(load(v, m)), w(cfg), p(cfg), pl(cfg) {
+  SimRig(VulkanContext& c, const char* v, const char* m,
+         const char* spatial = "auto")
+    : ctx(c), cfg(load(v, m, spatial)), w(cfg), p(cfg), pl(cfg) {
     r.init(ctx, cfg, w); p.init(ctx, r); }
   ~SimRig() { p.destroy(); r.destroy(); }
-  static SimConfig load(const char* v, const char* m) {
+  static SimConfig load(const char* v, const char* m, const char* spatial) {
     SimConfig c =
       SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
-    c.pipelineVersion = v; c.initialResMode = m; return c;
+    c.pipelineVersion = v;
+    c.spatialRepMode = spatial;
+    c.initialResMode = m;
+    return c;
   }
   void sense(int s, GpuProfiler* pr, PerceptionFrameOutput& o,
              PlannerCommand& cmd) {
@@ -130,7 +134,7 @@ TEST_F(CybercabResFullValidationTest, V14AndV15AllModulesAndCalibPresets) {
 }
 
 void runResPrEval(VulkanContext& ctx, const char* mode, int evalF) {
-  SimRig sr(ctx, "v15", mode); const SimConfig& cfg = sr.cfg;
+  SimRig sr(ctx, "v15", mode, "legacy"); const SimConfig& cfg = sr.cfg;
   EXPECT_FLOAT_EQ(cfg.controlHz, kTeslaHz);
   EXPECT_GT(cfg.cameras[kNar].maxRangeM, cfg.cameras[kMain].maxRangeM);
   EXPECT_GT(cfg.cameras[kMain].maxRangeM, cfg.cameras[kWide].maxRangeM);

@@ -147,7 +147,7 @@ TEST_F(V15CybercabCameraResTest,
   RecordProperty("native_2896x1876_gpu_ms", testutil::fmtProp(gMean));
   RecordProperty("native_2896x1876_wall_ms", testutil::fmtProp(wMean));
   EXPECT_TRUE(out.v15.active); EXPECT_FALSE(out.detections3D.empty());
-  EXPECT_FALSE(out.activeVoxels.empty());
+  EXPECT_EQ(out.activeVoxels.empty(), cfg.isPureGaussian());
   EXPECT_FALSE(out.v15Gaussians.empty());
   cfg.cameraKnockRpyDeg = {kKnockRoll, kKnockPitch, 0.0f}; pipe.reset();
   const auto& loop = world.centerline();

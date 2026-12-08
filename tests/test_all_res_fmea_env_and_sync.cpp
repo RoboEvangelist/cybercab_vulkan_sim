@@ -65,7 +65,7 @@ TEST_F(AllResFmeaEnvTest,
         EXPECT_TRUE(std::isfinite(firstPx.x) && std::isfinite(lastPx.z));
       }
       EXPECT_FALSE(out.detections3D.empty());
-      EXPECT_FALSE(out.activeVoxels.empty());
+      EXPECT_EQ(out.activeVoxels.empty(), ng.cfg.isPureGaussian());
       EXPECT_FALSE(out.v15Gaussians.empty());
     }
     EnvRig cal(s_ctx, "v15", m, false);

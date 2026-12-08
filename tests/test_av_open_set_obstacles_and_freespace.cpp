@@ -93,6 +93,7 @@ void runUnknownObstacleCase(VulkanContext& ctx, const char* resMode,
   SimConfig cfg =
     SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
   cfg.pipelineVersion = "v15";
+  cfg.spatialRepMode = "legacy";
   cfg.initialResMode = resMode;
   WorldEngine w(cfg);
   clearRoadUsers(w);

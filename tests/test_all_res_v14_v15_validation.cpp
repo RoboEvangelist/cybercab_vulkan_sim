@@ -75,6 +75,8 @@ void evalQuality(VulkanContext& ctx, const char* ver, const char* mode,
       EXPECT_EQ(out.gpuStageMs.count("1c_v15_freq_split"), 1u);
       EXPECT_EQ(out.gpuStageMs.count("5_v15_static_mem"), 1u);
       EXPECT_EQ(out.gpuStageMs.count("6_v15_gaussian_splat"), 1u);
+      EXPECT_EQ(out.gpuStageMs.count("6_occ_flow"), cfg.isPureGaussian() ? 0u : 1u);
+      EXPECT_EQ(out.activeVoxels.empty(), cfg.isPureGaussian());
     }
     if (s < kWarm) { er.adv(cmd); continue; }
     rec += out.eval.detRecall; prec += out.eval.detPrecision;
@@ -94,12 +96,29 @@ void evalQuality(VulkanContext& ctx, const char* ver, const char* mode,
     }
     er.w.collectDynamicGroundTruthOBBs(gt); reqV.clear(); bndV.clear();
     const Mat4 wIso = BEVFormer::worldFromIsoEgo(er.w.ego());
-    for (const auto& v : out.activeVoxels) {
-      const Vec3 ex = wIso.transformPoint({v.egoX, v.egoY, v.wy});
-      maxErr = std::max(maxErr, std::hypot(v.wx - ex.x, v.wz - ex.z));
-      if (v.sem != SC::Vehicle && v.sem != SC::Pedestrian) continue;
-      ++dTot; for (const auto& b : gt)
-        if (testutil::isPointInOBB(b, v.wx, v.wz, kPadM)) { ++dOk; break; }
+    if (cfg.isPureGaussian()) {
+      EXPECT_TRUE(out.activeVoxels.empty());
+      for (const auto& g : out.v15Gaussians) {
+        if (g.velYaw.w <= 0.5f) continue;
+        const auto gSem =
+          static_cast<SC>(static_cast<int>(std::lround(g.scaleSem.w)));
+        if (gSem != SC::Vehicle && gSem != SC::Pedestrian) continue;
+        ++dTot;
+        for (const auto& b : gt) {
+          if (testutil::isPointInOBB(b, g.meanOpacity.x, g.meanOpacity.z, kPadM)) {
+            ++dOk;
+            break;
+          }
+        }
+      }
+    } else {
+      for (const auto& v : out.activeVoxels) {
+        const Vec3 ex = wIso.transformPoint({v.egoX, v.egoY, v.wy});
+        maxErr = std::max(maxErr, std::hypot(v.wx - ex.x, v.wz - ex.z));
+        if (v.sem != SC::Vehicle && v.sem != SC::Pedestrian) continue;
+        ++dTot; for (const auto& b : gt)
+          if (testutil::isPointInOBB(b, v.wx, v.wz, kPadM)) { ++dOk; break; }
+      }
     }
     const EgoState& e = er.w.ego();
     for (const auto& g : gt) {

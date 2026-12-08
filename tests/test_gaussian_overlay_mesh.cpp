@@ -189,6 +189,39 @@ TEST(GaussianOverlayMeshTest, ToggleStateIndependentOfVoxelsAndToastMessages) {
   EXPECT_TRUE(toggles.showGaussians);
   EXPECT_NE(tZero.find("0 active: use v15 or --spatial-rep gaussianformer3d"),
             std::string::npos);
+
+  SimConfig v14Cfg = SimConfig::defaultConfig();
+  v14Cfg.pipelineVersion = "v14";
+  v14Cfg.spatialRepMode = "auto";
+  const ViewerToggleState v14Tog = ViewerToggleState::forConfig(v14Cfg);
+  EXPECT_TRUE(v14Tog.showVoxels);
+  EXPECT_FALSE(v14Tog.showGaussians);
+  EXPECT_EQ(v14Tog.showShadows, v14Cfg.occEnableShadows);
+
+  SimConfig v15Cfg = v14Cfg;
+  v15Cfg.pipelineVersion = "v15";
+  const ViewerToggleState v15Tog = ViewerToggleState::forConfig(v15Cfg);
+  EXPECT_FALSE(v15Tog.showVoxels);
+  EXPECT_TRUE(v15Tog.showGaussians);
+  EXPECT_FALSE(v15Tog.showShadows);
+
+  std::vector<ActiveVoxel> vox{
+    {4.0f, 0.0f, 0.8f, 4.0f, 8.0f, SemanticClass::Vehicle, 0.9f, 0.f, 0.f, 0.2f},
+    {6.0f, 1.0f, 0.8f, 6.0f, 9.0f, SemanticClass::Pedestrian, 0.9f, 0.f, 0.f, 0.2f}};
+  std::vector<V15Gaussian3D> gauss{
+    makeSampleGaussian({10.0f, 0.7f, 2.0f}, {0.6f, 0.5f, 0.8f}, 0.0f,
+                       0.05f, {0.2f, 0.3f, 0.4f}, false, SemanticClass::Static),
+    makeSampleGaussian({12.0f, 0.8f, 3.0f}, {0.6f, 0.5f, 0.8f}, 0.0f,
+                       0.85f, {0.2f, 0.9f, 0.3f}, true, SemanticClass::Vehicle)};
+  std::vector<ReprojOverlayPoint> pts;
+  pts.reserve(16u);
+  collectReprojOverlayPoints(vox, gauss, 220u, pts);
+  EXPECT_EQ(pts.size(), 2u);
+  vox.clear();
+  collectReprojOverlayPoints(vox, gauss, 220u, pts);
+  ASSERT_EQ(pts.size(), 1u);
+  EXPECT_NEAR(pts[0].worldPos.x, 12.0f, 1e-4f);
+  EXPECT_NEAR(pts[0].color.y, 0.9f, 1e-4f);
 }
 
 TEST(GaussianOverlayMeshTest, ZeroAllocAfterReserveAtFull512Capacity) {

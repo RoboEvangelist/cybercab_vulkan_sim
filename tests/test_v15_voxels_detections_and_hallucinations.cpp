@@ -23,6 +23,7 @@ SimConfig v15Cfg() {
   SimConfig c =
     SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
   c.pipelineVersion = "v15";
+  c.spatialRepMode = "legacy";
   return c;
 }
 

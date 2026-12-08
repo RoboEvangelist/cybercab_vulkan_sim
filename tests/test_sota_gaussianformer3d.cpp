@@ -25,8 +25,12 @@ constexpr int kZeroAllocsTol = 0;
 
 TEST(GaussianFormer3DUnitTest, ConfigValidationAndQuaternionMath) {
     const SimConfig defCfg = SimConfig::defaultConfig();
-    EXPECT_EQ(defCfg.spatialRepMode, "legacy");
+    EXPECT_EQ(defCfg.spatialRepMode, "auto");
     EXPECT_FALSE(defCfg.isGaussianFormer3D());
+    EXPECT_FALSE(defCfg.isPureGaussian());
+    EXPECT_TRUE(defCfg.usesVoxelGrid());
+    EXPECT_TRUE(SimConfig::isValidSpatialRepMode("auto"));
+    EXPECT_TRUE(SimConfig::isValidSpatialRepMode("gaussians"));
     EXPECT_TRUE(SimConfig::isValidSpatialRepMode("legacy"));
     EXPECT_TRUE(SimConfig::isValidSpatialRepMode("gaussianformer3d"));
     EXPECT_FALSE(SimConfig::isValidSpatialRepMode("voxel_only"));

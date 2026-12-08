@@ -34,8 +34,11 @@ SimConfig makeConfig(const std::string& pipelineVer,
 
 TEST_F(GaussianFormer3DGpuTest, YamlDefaultLegacyRemainsInvariant) {
     const SimConfig yamlCfg = SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
-    EXPECT_EQ(yamlCfg.spatialRepMode, "legacy");
+    EXPECT_EQ(yamlCfg.spatialRepMode, "auto");
+    EXPECT_EQ(yamlCfg.pipelineVersion, "v14");
     EXPECT_FALSE(yamlCfg.isGaussianFormer3D());
+    EXPECT_FALSE(yamlCfg.isPureGaussian());
+    EXPECT_TRUE(yamlCfg.usesVoxelGrid());
 
     WorldEngine world(yamlCfg);
     CameraRigRenderer rig;
