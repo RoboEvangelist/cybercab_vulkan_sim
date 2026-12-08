@@ -26,7 +26,9 @@ public:
                   const EgoState& ego,
                   const CameraRigRenderer* rig,
                   const v15::StaticSpatialMemory* staticMem,
-                  PerceptionFrameOutput& out);
+                  PerceptionFrameOutput& out,
+                  const std::vector<ActiveVoxel>* seedVoxelsOverride = nullptr,
+                  bool skipVoxelSplat = false);
 
     const GaussianFormer3DConfig& config() const { return gfCfg_; }
     void setConfig(const GaussianFormer3DConfig& cfg) { gfCfg_ = cfg; }

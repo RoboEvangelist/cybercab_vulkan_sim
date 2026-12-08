@@ -28,10 +28,11 @@ public:
     void initSplatGpu(const VulkanContext& ctx);
     void reset();
     void destroy();
-    void updateFromPerception(const SimConfig& cfg, const EgoState& ego,
-                              const StaticSpatialMemory& staticMem,
-                              const PatchTokenizer& patches,
-                              PerceptionFrameOutput& out);
+    void updateFromPerception(
+      const SimConfig& cfg, const EgoState& ego,
+      const StaticSpatialMemory& staticMem, const PatchTokenizer& patches,
+      PerceptionFrameOutput& out,
+      const std::vector<ActiveVoxel>* structureSeeds = nullptr);
     void dispatchRealitySplat(VkCommandBuffer cmd, const SimConfig& cfg, const EgoState& ego);
     void dispatchRealitySplat(VkCommandBuffer cmd, const Mat4& camFromWorld, const CameraIntrinsics& intr);
     void downloadRealityViewRGBA(std::vector<uint8_t>& outRgba) const;

@@ -28,7 +28,8 @@ public:
                 const PerceptionFrameOutput& frameIn,
                 std::vector<Gaussian3DPrimitive>& gaussians,
                 uint32_t& outCamCorrobCount,
-                float& outMeanResidualM);
+                float& outMeanResidualM,
+                const std::vector<ActiveVoxel>* seedVoxelsOverride = nullptr);
 
     void refineWithViews(const GaussianFormer3DConfig& gfCfg,
                          const std::vector<DeformableCamView>& views,

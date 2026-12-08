@@ -132,14 +132,16 @@ void V15Pipeline::recordBackEnd(VkCommandBuffer cmd, const EgoState& ego, float 
              [&] { staticMem_.recordDispatch(cmd, *cfg_, ego, dt, rectifier_, patchTokenizer_, tracks); });
 }
 
-void V15Pipeline::finishBackEnd(const VulkanContext& ctx, const EgoState& ego,
-                                PerceptionFrameOutput& out, GpuProfiler* profiler,
-                                const std::vector<V15Gaussian3D>* externalGaussians) {
+void V15Pipeline::finishBackEnd(
+    const VulkanContext& ctx, const EgoState& ego, PerceptionFrameOutput& out,
+    GpuProfiler* profiler, const std::vector<V15Gaussian3D>* externalGaussians,
+    const std::vector<ActiveVoxel>* structureSeeds) {
     if (!initialized_ || !cfg_) return;
     if (externalGaussians != nullptr) {
         gaussianWorld_.setExternalGaussians(*externalGaussians);
     } else {
-        gaussianWorld_.updateFromPerception(*cfg_, ego, staticMem_, patchTokenizer_, out);
+        gaussianWorld_.updateFromPerception(
+          *cfg_, ego, staticMem_, patchTokenizer_, out, structureSeeds);
     }
     VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
     runStage(cmd, profiler, "6_v15_gaussian_splat",

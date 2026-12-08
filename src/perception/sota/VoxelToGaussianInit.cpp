@@ -234,6 +234,7 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
       visitedScratch_[i] = 1u;
       int clusterCount = 1;
       float wSum = std::max(0.05f, seed.confidence);
+      float maxVoxelConf = seed.confidence;
       Vec3 posSum = Vec3{seed.wx, seed.wy, seed.wz} * wSum;
       Vec3 velSum = Vec3{seed.vx, 0.0f, seed.vz} * wSum;
       Vec3 minLoc{};
@@ -254,6 +255,7 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
         ++clusterCount;
         const float w = std::max(0.05f, v.confidence);
         wSum += w;
+        maxVoxelConf = std::max(maxVoxelConf, v.confidence);
         posSum += Vec3{v.wx, v.wy, v.wz} * w;
         velSum += Vec3{v.vx, 0.0f, v.vz} * w;
         const Vec3 loc = egoYawRot.invRotateVector(delta);
@@ -301,8 +303,8 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
       };
       g.rot = egoYawRot;
       const float avgVoxelConf = clampf(wSum / static_cast<float>(clusterCount), 0.0f, 1.0f);
-      g.confidence = avgVoxelConf;
-      g.opacity = clampf(avgVoxelConf, kMinGaussianOpacity, kMaxGaussianOpacity);
+      g.confidence = clampf(std::max(avgVoxelConf, 0.96f * maxVoxelConf), 0.0f, 1.0f);
+      g.opacity = clampf(g.confidence, kMinGaussianOpacity, kMaxGaussianOpacity);
       g.velWorld = velSum * (1.0f / wSum);
       g.isDynamic = (domSem == SemanticClass::Vehicle || domSem == SemanticClass::Pedestrian);
       for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {

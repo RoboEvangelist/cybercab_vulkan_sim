@@ -39,9 +39,11 @@ public:
     // Dispatches Batch 2 v15 stages (M5 static spatial memory).
     void recordBackEnd(VkCommandBuffer cmd, const EgoState& ego, float dt,
                        const std::vector<TrackPriorGpu>& tracks, GpuProfiler* profiler = nullptr);
-    void finishBackEnd(const VulkanContext& ctx, const EgoState& ego,
-                       PerceptionFrameOutput& out, GpuProfiler* profiler = nullptr,
-                       const std::vector<V15Gaussian3D>* externalGaussians = nullptr);
+    void finishBackEnd(
+      const VulkanContext& ctx, const EgoState& ego, PerceptionFrameOutput& out,
+      GpuProfiler* profiler = nullptr,
+      const std::vector<V15Gaussian3D>* externalGaussians = nullptr,
+      const std::vector<ActiveVoxel>* structureSeeds = nullptr);
 
     bool isInitialized() const { return initialized_; }
     const FrequencySplit& frequencySplit() const { return freqSplit_; }
@@ -51,6 +53,7 @@ public:
     const PatchTokenizer& patchTokenizer() const { return patchTokenizer_; }
     const StaticSpatialMemory& staticMemory() const { return staticMem_; }
     const GaussianWorldModel& gaussianWorld() const { return gaussianWorld_; }
+    GaussianWorldModel& mutableGaussianWorld() { return gaussianWorld_; }
     const LatentPredictor& latentPredictor() const { return latentPred_; }
     const AudioToken& audioToken() const { return audioToken_; }
     const KinematicNavEncoder& kinematicNav() const { return kinNav_; }

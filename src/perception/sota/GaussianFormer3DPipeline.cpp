@@ -50,7 +50,9 @@ void GaussianFormer3DPipeline::init(const SimConfig& cfg, const GaussianFormer3D
 
     initializer_.reserve(gfCfg_.maxGaussians);
     attn_.reserve(gfCfg_.maxGaussians);
-    splatter_.reserve(maxVox);
+    if (!cfg.isPureGaussian()) {
+      splatter_.reserve(maxVox);
+    }
 
     currGaussians_.reserve(maxG);
     prevGaussians_.reserve(maxG);
@@ -98,11 +100,14 @@ GaussianFormer3DSummary GaussianFormer3DPipeline::buildSummary(
     return s;
 }
 
-void GaussianFormer3DPipeline::runStage(const SimConfig& cfg,
-                                        const EgoState& ego,
-                                        const CameraRigRenderer* rig,
-                                        const v15::StaticSpatialMemory* staticMem,
-                                        PerceptionFrameOutput& out) {
+void GaussianFormer3DPipeline::runStage(
+    const SimConfig& cfg,
+    const EgoState& ego,
+    const CameraRigRenderer* rig,
+    const v15::StaticSpatialMemory* staticMem,
+    PerceptionFrameOutput& out,
+    const std::vector<ActiveVoxel>* seedVoxelsOverride,
+    bool skipVoxelSplat) {
     const std::vector<v15::StaticCellGpu>* staticPtr = nullptr;
     int staticNx = 0;
     int staticNy = 0;
@@ -114,8 +119,10 @@ void GaussianFormer3DPipeline::runStage(const SimConfig& cfg,
         staticNy = staticMem->ny();
     }
 
+    const std::vector<ActiveVoxel>& seedVoxels =
+      seedVoxelsOverride ? *seedVoxelsOverride : out.activeVoxels;
     const uint32_t initCount = initializer_.initialize(
-        cfg, gfCfg_, ego, out.activeVoxels, out.tracks,
+        cfg, gfCfg_, ego, seedVoxels, out.tracks,
         staticPtr, staticNx, staticNy,
         prevGaussians_.empty() ? nullptr : &prevGaussians_,
         currGaussians_);
@@ -123,11 +130,13 @@ void GaussianFormer3DPipeline::runStage(const SimConfig& cfg,
     uint32_t corrobCount = 0u;
     float attnResidualM = 0.0f;
     if (gfCfg_.enableDeformableAttn && !currGaussians_.empty()) {
-        attn_.refine(cfg, gfCfg_, ego, rig, out, currGaussians_, corrobCount, attnResidualM);
+        attn_.refine(cfg, gfCfg_, ego, rig, out, currGaussians_,
+                     corrobCount, attnResidualM, &seedVoxels);
     }
 
-    const uint32_t splattedCount = splatter_.splatToVoxels(
-        cfg, gfCfg_, ego, currGaussians_, out.activeVoxels);
+    const uint32_t splattedCount = skipVoxelSplat
+      ? 0u
+      : splatter_.splatToVoxels(cfg, gfCfg_, ego, currGaussians_, out.activeVoxels);
 
     v15ExportScratch_.clear();
     const size_t capExport = std::min(currGaussians_.size(),

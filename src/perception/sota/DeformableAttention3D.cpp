@@ -129,7 +129,8 @@ void DeformableAttention3D::refine(const SimConfig& cfg,
                                    const PerceptionFrameOutput& frameIn,
                                    std::vector<Gaussian3DPrimitive>& gaussians,
                                    uint32_t& outCamCorrobCount,
-                                   float& outMeanResidualM) {
+                                   float& outMeanResidualM,
+                                   const std::vector<ActiveVoxel>* seedVoxelsOverride) {
     viewsScratch_.clear();
     if (rig) {
         const size_t numCams = cfg.cameras.size();
@@ -148,8 +149,10 @@ void DeformableAttention3D::refine(const SimConfig& cfg,
       });
         }
     }
+    const std::vector<ActiveVoxel>& voxels =
+      seedVoxelsOverride ? *seedVoxelsOverride : frameIn.activeVoxels;
     refineWithViews(gfCfg, viewsScratch_, frameIn.detections2D,
-                    frameIn.activeVoxels, frameIn.tracks,
+                    voxels, frameIn.tracks,
                     gaussians, outCamCorrobCount, outMeanResidualM);
 }
 

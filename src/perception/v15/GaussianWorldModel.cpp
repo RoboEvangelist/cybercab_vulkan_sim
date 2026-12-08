@@ -235,10 +235,11 @@ void GaussianWorldModel::rollout4D(float horizonSec, std::vector<Gaussian3DGpu>&
     }
 }
 
-void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoState& ego,
-                                                const StaticSpatialMemory& staticMem,
-                                                const PatchTokenizer& patches,
-                                                PerceptionFrameOutput& out) {
+void GaussianWorldModel::updateFromPerception(
+    const SimConfig& cfg, const EgoState& ego,
+    const StaticSpatialMemory& staticMem, const PatchTokenizer& patches,
+    PerceptionFrameOutput& out,
+    const std::vector<ActiveVoxel>* structureSeeds) {
     gaussians_.clear();
     float vruBoost = 0.0f;
     if (patches.validSlots() > 0u && patches.ringSSBO().handle() != VK_NULL_HANDLE) {
@@ -296,11 +297,13 @@ void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoSta
     }
   }
 
+  const std::vector<ActiveVoxel>& seeds =
+    structureSeeds ? *structureSeeds : out.activeVoxels;
   ForegroundSignConeFilter signFilter;
-  signFilter.build(out.activeVoxels);
+  signFilter.build(seeds);
   GroundedStaticColumnFilter groundCols;
-  groundCols.build(cfg, nx, ny, out.activeVoxels);
-  for (const auto& v : out.activeVoxels) {
+  groundCols.build(cfg, nx, ny, seeds);
+  for (const auto& v : seeds) {
     if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
     if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) continue;
     if (signFilter.isRadialSignBleed(v) ||
@@ -329,9 +332,12 @@ void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoSta
   if (static_cast<int>(cellScratch_.size()) != nx * ny || nx <= 0 || ny <= 0) return;
   BevSupportMask occSupport;
   occSupport.buildFromVoxelsShadowsAndTracks(
-    cfg, nx, ny, ego, out.activeVoxels, &out.shadowVoxels, out.tracks, signFilter);
+    cfg, nx, ny, ego, seeds,
+    structureSeeds ? nullptr : &out.shadowVoxels, out.tracks, signFilter);
   int fusedVoxels = 0;
   for (int iy = 0; iy < ny && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++iy) {
+    const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * dy;
+    if (std::abs(yIso) <= 2.4f) continue;
     for (int ix = 0; ix < nx && static_cast<int>(gaussians_.size()) < kMaxGaussians; ++ix) {
       const auto& c = cellScratch_[static_cast<size_t>(iy) * nx + ix];
       if (c.meta.z <= 0.5f || c.featConf.x < 0.45f || c.featConf.w < 0.78f) continue;
@@ -341,7 +347,6 @@ void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoSta
       }
       coveredCells.markCell(ix, iy, nx, ny, 1);
       const float xIso = cfg.bevMinX + (static_cast<float>(ix) + 0.5f) * dx;
-      const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * dy;
       const Vec3 wp = wFromIso.transformPoint({xIso, yIso, 0.0f});
       const float h = std::max(0.7f, c.featConf.y);
       const SemanticClass sem =
@@ -353,7 +358,8 @@ void GaussianWorldModel::updateFromPerception(const SimConfig& cfg, const EgoSta
         {0.52f, 0.5f * h, 0.52f, static_cast<float>(static_cast<int>(sem))},
         {0.0f, 0.0f, ego.yaw, 0.0f},
         {col.x, col.y, col.z, c.featConf.w}});
-      if (fusedVoxels < 32 && xIso > 0.0f && std::abs(yIso) > 2.2f) {
+      if (!cfg.isPureGaussian() && fusedVoxels < 32 && xIso > 0.0f &&
+          std::abs(yIso) > 2.2f) {
         out.activeVoxels.push_back({xIso, yIso, 0.5f * h, wp.x, wp.z,
           sem, c.featConf.w, 0.0f, 0.0f, 0.05f});
         ++fusedVoxels;
