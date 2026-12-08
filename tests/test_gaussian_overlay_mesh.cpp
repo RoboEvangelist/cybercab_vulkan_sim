@@ -1,8 +1,10 @@
 #include "MetricsEvalHelpers.hpp"
 #include "app/GaussianOverlayMesh.hpp"
 #include "app/VulkanViewer.hpp"
+#include "perception/BEVFormer.hpp"
 #include "perception/PerceptionPipeline.hpp"
 #include "perception/sota/Gaussian3DTypes.hpp"
+#include "perception/v15/GaussianWorldModel.hpp"
 
 #include <gtest/gtest.h>
 #include <malloc.h>
@@ -302,6 +304,117 @@ TEST_F(GaussianOverlayGpuTest,
   std::vector<V15Gaussian3D> v14LegGauss;
   runPipe("v14", "legacy", v14LegGauss);
   EXPECT_TRUE(v14LegGauss.empty());
+}
+
+TEST_F(GaussianOverlayGpuTest,
+       VoxelsAndGaussiansDrawAtExactWorldAndCameraProjectedPositions) {
+  auto runSteps = [&](const char* ver, const char* spatialRep,
+                      WorldEngine& w, CameraRigRenderer& rig,
+                      PerceptionFrameOutput& out) {
+    SimConfig cfg = SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
+    cfg.pipelineVersion = ver;
+    cfg.spatialRepMode = spatialRep;
+    PerceptionPipeline pipe(cfg);
+    pipe.init(s_ctx, rig);
+    const float dt = 1.0f / cfg.controlHz;
+    for (int s = 0; s < 12; ++s) {
+      rig.renderAllCameras(w, cfg, static_cast<float>(s) * dt);
+      pipe.runFrame(s_ctx, rig, w, dt, true, out);
+      if (s + 1 < 12) {
+        w.stepAgents(dt);
+        w.stepEgoAndPhysics(dt, PlannerCommand{}, {});
+      }
+    }
+    pipe.destroy();
+  };
+
+  const SimConfig baseCfg = SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
+  std::vector<OBB> dynGt;
+  std::vector<ReprojOverlayPoint> pts;
+  pts.reserve(256u);
+
+  // 1. v14 Auto (Voxels): verify world transforms, GT alignment, and camera reprojection.
+  {
+    SimConfig c = baseCfg; c.pipelineVersion = "v14"; c.spatialRepMode = "auto";
+    WorldEngine w(c); CameraRigRenderer rig; rig.init(s_ctx, c, w);
+    PerceptionFrameOutput out{}; runSteps("v14", "auto", w, rig, out);
+    ASSERT_FALSE(out.activeVoxels.empty()); EXPECT_TRUE(out.v15Gaussians.empty());
+    w.collectDynamicGroundTruthOBBs(dynGt);
+    const Mat4 wFromIso = BEVFormer::worldFromIsoEgo(w.ego());
+    size_t dynVox = 0u, matchedVox = 0u;
+    for (const auto& v : out.activeVoxels) {
+      const Vec3 expW = wFromIso.transformPoint({v.egoX, v.egoY, v.wy - w.ego().pos.y});
+      EXPECT_NEAR(v.wx, expW.x, 1e-4f); EXPECT_NEAR(v.wz, expW.z, 1e-4f);
+      if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) {
+        ++dynVox;
+        for (const auto& b : dynGt) {
+          if (testutil::isPointInOBB(b, v.wx, v.wz, 2.2f)) { ++matchedVox; break; }
+        }
+      }
+    }
+    EXPECT_GT(dynVox, 0u);
+    EXPECT_GT(matchedVox * 5u, dynVox * 3u);
+    collectReprojOverlayPoints(out.activeVoxels, out.v15Gaussians, 220u, pts);
+    int projInFront = 0;
+    for (const auto& pt : pts) {
+      Vec2 px{}; float depth = 0.0f;
+      if (rig.projectWorldToPixel(0, pt.worldPos, px, depth) && depth > 0.5f &&
+          px.x >= 0.0f && px.x <= rig.camWidth() && px.y >= 0.0f && px.y <= rig.camHeight()) {
+        ++projInFront;
+      }
+    }
+    EXPECT_GT(projInFront, 0);
+    rig.destroy();
+  }
+
+  // 2. v15 Auto (Pure Gaussians): verify ellipsoid vertices, EWA depth projection, and GT alignment.
+  {
+    SimConfig c = baseCfg; c.pipelineVersion = "v15"; c.spatialRepMode = "auto";
+    WorldEngine w(c); CameraRigRenderer rig; rig.init(s_ctx, c, w);
+    PerceptionFrameOutput out{}; runSteps("v15", "auto", w, rig, out);
+    EXPECT_TRUE(out.activeVoxels.empty()); ASSERT_FALSE(out.v15Gaussians.empty());
+    w.collectDynamicGroundTruthOBBs(dynGt);
+    std::vector<SceneVertex> verts; std::vector<uint32_t> idx;
+    const auto st = appendGaussianEllipsoids(out.v15Gaussians, verts, idx, 160000u, 300000u);
+    EXPECT_EQ(st.skippedInvalid, 0u); EXPECT_EQ(st.renderedCount, out.v15Gaussians.size());
+    for (uint32_t r = 0u; r < st.renderedCount; ++r) {
+      Vec3 sum{};
+      for (uint32_t k = 0u; k < kVertsPerEllipsoid; ++k) {
+        const auto& v = verts[r * kVertsPerEllipsoid + k];
+        sum.x += v.px; sum.y += v.py; sum.z += v.pz;
+      }
+      const auto& g = out.v15Gaussians[r];
+      EXPECT_NEAR(sum.x / kVertsPerEllipsoid, g.meanOpacity.x, 1e-4f);
+      EXPECT_NEAR(sum.y / kVertsPerEllipsoid, g.meanOpacity.y, 1e-4f);
+      EXPECT_NEAR(sum.z / kVertsPerEllipsoid, g.meanOpacity.z, 1e-4f);
+    }
+    const Mat4 camFromW = (BEVFormer::worldFromIsoEgo(w.ego()) * c.cameras[0].extrinsicEgoFromCamISO()).inverseRigid();
+    const auto intr = c.cameras[0].intrinsics(v15::GaussianWorldModel::kRealityW, v15::GaussianWorldModel::kRealityH);
+    size_t dynG = 0u, matchedG = 0u, camProjG = 0u;
+    for (const auto& g : out.v15Gaussians) {
+      if (g.velYaw.w > 0.5f) {
+        ++dynG;
+        for (const auto& b : dynGt) {
+          if (testutil::isPointInOBB(b, g.meanOpacity.x, g.meanOpacity.z, 2.2f)) { ++matchedG; break; }
+        }
+      }
+      Vec2 uvEwa{}; float cov[3]{}, dEwa = 0.0f;
+      v15::GaussianWorldModel::projectEwa2D(g, camFromW, intr, uvEwa, cov, dEwa);
+      const Vec3 pc = camFromW.transformPoint({g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z});
+      EXPECT_NEAR(dEwa, pc.z, 1e-4f);
+      if (pc.z > 0.35f) {
+        EXPECT_NEAR(uvEwa.x, intr.cx + intr.fx * pc.x / pc.z, 1e-3f);
+        EXPECT_NEAR(uvEwa.y, intr.cy + intr.fy * pc.y / pc.z, 1e-3f);
+        Vec2 px{}; float dPin = 0.0f;
+        if (rig.projectWorldToPixel(0, {g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z}, px, dPin) &&
+            px.x >= 0.0f && px.x <= rig.camWidth() && px.y >= 0.0f && px.y <= rig.camHeight()) {
+          ++camProjG;
+        }
+      }
+    }
+    EXPECT_GT(dynG, 0u); EXPECT_GT(matchedG * 5u, dynG * 3u); EXPECT_GT(camProjG, 0u);
+    rig.destroy();
+  }
 }
 
 }  // namespace

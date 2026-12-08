@@ -205,6 +205,7 @@ TEST_F(GaussianEmptySpaceGpuTest,
     const char* spatialRep;
   };
   const ModeSpec modes[] = {
+    {"v15", "auto"},
     {"v15", "legacy"},
     {"v15", "gaussianformer3d"},
     {"v14", "gaussianformer3d"},
