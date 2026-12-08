@@ -851,10 +851,16 @@ bool VulkanViewer::pollEvents(SimConfig& cfg, WorldEngine& world, CameraRigRende
     return true;
 }
 
-void VulkanViewer::buildVoxelAndGhostGeometry(const WorldEngine& world, const PerceptionFrameOutput& perc,
+void VulkanViewer::buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldEngine& world,
+                                              const PerceptionFrameOutput& perc,
                                               const PlannerCommand& cmd, const ViewerToggleState& toggles) {
     voxelVertsScratch_.clear();
     voxelIdxScratch_.clear();
+
+    const bool useGfStep = cfg.isGaussianFormer3D();
+    const float stepX = (useGfStep && cfg.gf3d.splatVoxelStepX > 0.05f) ? cfg.gf3d.splatVoxelStepX : cfg.occStepX;
+    const float stepY = (useGfStep && cfg.gf3d.splatVoxelStepY > 0.05f) ? cfg.gf3d.splatVoxelStepY : cfg.occStepY;
+    const float stepZ = (useGfStep && cfg.gf3d.splatVoxelStepZ > 0.05f) ? cfg.gf3d.splatVoxelStepZ : cfg.occStepZ;
 
     if (toggles.showVoxels) {
         int count = 0;
@@ -864,7 +870,8 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const WorldEngine& world, const Pe
             const float bright = (v.confidence > 0.85f) ? 1.0f : (0.55f * v.confidence + 0.25f);
             const Vec3 col = semanticColor(v.sem) * bright;
             appendCube(voxelVertsScratch_, voxelIdxScratch_, {v.wx, v.wy, v.wz},
-                       {0.84f * scale, 0.42f * scale, 0.84f * scale}, world.ego().yaw, col, 0.86f, 0.15f);
+                       {0.84f * stepY * scale, 0.84f * stepZ * scale, 0.84f * stepX * scale},
+                       world.ego().yaw, col, 0.86f, 0.15f);
         }
     }
     if (toggles.showGaussians && !perc.v15Gaussians.empty()) {
@@ -877,7 +884,8 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const WorldEngine& world, const Pe
         for (const auto& v : perc.shadowVoxels) {
             if (count++ >= 800) break;
             appendCube(voxelVertsScratch_, voxelIdxScratch_, {v.wx, v.wy, v.wz},
-                       {0.58f, 0.28f, 0.58f}, world.ego().yaw, semanticColor(SemanticClass::OccShadow), 0.72f, 0.08f);
+                       {0.58f * stepY, 0.56f * stepZ, 0.58f * stepX},
+                       world.ego().yaw, semanticColor(SemanticClass::OccShadow), 0.72f, 0.08f);
         }
     }
     if (toggles.showWorldGhosts) {
@@ -1008,6 +1016,18 @@ void VulkanViewer::build3DLines(const SimConfig& cfg, const WorldEngine& world, 
             const Vec3 p1{v.wx + v.vx * 0.35f, v.wy + 0.15f, v.wz + v.vz * 0.35f};
             lineVertsScratch_.push_back({p0.x, p0.y, p0.z, 0.22f, 0.88f, 0.97f, 0.80f});
             lineVertsScratch_.push_back({p1.x, p1.y, p1.z, 0.22f, 0.88f, 0.97f, 0.80f});
+        }
+        if (perc.activeVoxels.empty()) {
+            for (const auto& g : perc.v15Gaussians) {
+                if (flowCount >= 140) break;
+                const float spd = std::hypot(g.velYaw.x, g.velYaw.y);
+                if (g.velYaw.w <= 0.5f || spd < 0.6f) continue;
+                ++flowCount;
+                const Vec3 p0{g.meanOpacity.x, g.meanOpacity.y + 0.15f, g.meanOpacity.z};
+                const Vec3 p1{p0.x + g.velYaw.x * 0.35f, p0.y, p0.z + g.velYaw.y * 0.35f};
+                lineVertsScratch_.push_back({p0.x, p0.y, p0.z, 0.22f, 0.88f, 0.97f, 0.80f});
+                lineVertsScratch_.push_back({p1.x, p1.y, p1.z, 0.22f, 0.88f, 0.97f, 0.80f});
+            }
         }
     }
 
@@ -1425,9 +1445,9 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
     std::snprintf(dBuf, sizeof(dBuf), "RSS Stop: %.1fm  MinObs: %.1fm  Sig:%s",
                   ego.rssSafeDist, ego.minObstacleDist, signalPhaseName(world.signalPhase()));
     uiText(rx + 10.0f, ry + 68.0f, 1.25f, {0.22f, 0.74f, 0.97f, 1.0f}, dBuf);
-    std::snprintf(dBuf, sizeof(dBuf), "Dets:%zu Trk:%zu Vox:%zu Shad:%zu FwdSig:%.2f",
+    std::snprintf(dBuf, sizeof(dBuf), "Dets:%zu Trk:%zu Vox:%zu G:%zu Sig:%.2f",
                   perc.detections3D.size(), perc.tracks.size(), perc.activeVoxels.size(),
-                  perc.shadowVoxels.size(), perc.forwardEpistemicSigma);
+                  perc.v15Gaussians.size(), perc.forwardEpistemicSigma);
     uiText(rx + 10.0f, ry + 86.0f, 1.2f, {0.75f, 0.52f, 0.99f, 1.0f}, dBuf);
     std::snprintf(dBuf, sizeof(dBuf), "Eval Rec:%.2f Prec:%.2f RMSE:%.2fm",
                   perc.eval.detRecall, perc.eval.detPrecision, perc.eval.trackPosRmseM);
@@ -1618,7 +1638,7 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     }
 
     lastGaussianCount_ = perc.v15Gaussians.size();
-    buildVoxelAndGhostGeometry(world, perc, cmd, toggles);
+    buildVoxelAndGhostGeometry(cfg, world, perc, cmd, toggles);
     build3DLines(cfg, world, perc, cmd, toggles);
     buildUiOverlay(cfg, world, rig, perc, cmd, toggles, toastMsg);
 

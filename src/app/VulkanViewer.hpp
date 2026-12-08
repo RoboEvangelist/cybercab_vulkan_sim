@@ -212,7 +212,8 @@ private:
     void createPipelines();
     void createSyncObjects();
 
-    void buildVoxelAndGhostGeometry(const WorldEngine& world, const PerceptionFrameOutput& perc,
+    void buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldEngine& world,
+                                    const PerceptionFrameOutput& perc,
                                     const PlannerCommand& cmd, const ViewerToggleState& toggles);
     void build3DLines(const SimConfig& cfg, const WorldEngine& world, const PerceptionFrameOutput& perc,
                       const PlannerCommand& cmd, const ViewerToggleState& toggles);
