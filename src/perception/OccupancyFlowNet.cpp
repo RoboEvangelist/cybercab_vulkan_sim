@@ -106,9 +106,30 @@ void OccupancyFlowNet::init(const VulkanContext& ctx, const SimConfig& cfg,
     resetVoxels();
 }
 
+void OccupancyFlowNet::initTrackPriorsOnly(const VulkanContext& ctx,
+                                           const SimConfig& cfg) {
+  destroy();
+  ctx_ = &ctx;
+  nx_ = cfg.occNx();
+  ny_ = cfg.occNy();
+  nz_ = cfg.occNz();
+  const VkMemoryPropertyFlags hostCoherent =
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  trackPriorsSSBO_.create(
+    *ctx_, static_cast<VkDeviceSize>(cfg.btMaxTracks) * sizeof(TrackPriorGpu),
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostCoherent);
+}
+
+void OccupancyFlowNet::uploadTrackPriors(
+    const std::vector<TrackPriorGpu>& tracks) {
+  if (trackPriorsSSBO_.handle() != VK_NULL_HANDLE) {
+    trackPriorsSSBO_.uploadVector(tracks);
+  }
+}
+
 void OccupancyFlowNet::resetVoxels() {
     hasPrevEgo_ = false;
-    if (!ctx_) return;
+    if (!ctx_ || voxelStateSSBO_.handle() == VK_NULL_HANDLE) return;
     const std::vector<Vec4> zeros(static_cast<size_t>(nx_ * ny_ * nz_), Vec4{0, 0, 0, 0});
     voxelStateSSBO_.uploadVector(zeros);
     voxelUncertSSBO_.uploadVector(zeros);
@@ -132,6 +153,7 @@ void OccupancyFlowNet::recordDispatch(VkCommandBuffer cmd, const SimConfig& cfg,
                                       const EgoState& ego, float dt,
                                       const std::vector<TrackPriorGpu>& tracks,
                                       bool enableShadows) {
+    if (!ctx_ || voxelStateSSBO_.handle() == VK_NULL_HANDLE) return;
     trackPriorsSSBO_.uploadVector(tracks);
 
     const Mat4 prevEgoFromCurrEgo = hasPrevEgo_
@@ -187,6 +209,7 @@ void OccupancyFlowNet::readbackVoxels(const SimConfig& cfg, const EgoState& ego,
                                       std::vector<ActiveVoxel>& outShadows) const {
     outObserved.clear();
     outShadows.clear();
+    if (!ctx_ || voxelStateSSBO_.handle() == VK_NULL_HANDLE) return;
 
     const size_t total = static_cast<size_t>(nx_ * ny_ * nz_);
     const Vec4* statePtr = nullptr;

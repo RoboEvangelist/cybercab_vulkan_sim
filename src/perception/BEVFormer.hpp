@@ -32,6 +32,7 @@ public:
     const VulkanBuffer& currBevFeatSSBO() const { return currBevFeatSSBO_; }
     const VulkanBuffer& currBevMetaSSBO() const { return currBevMetaSSBO_; }
     const VulkanBuffer& pillarHeightSSBO() const { return pillarHeightSSBO_; }
+    spatial::BevPillarHostView acquireHostView() const;
 
     static Mat4 worldFromIsoEgo(const EgoState& ego);
 
@@ -68,6 +69,8 @@ private:
     VulkanBuffer currBevMetaSSBO_;
     VulkanBuffer pillarHeightSSBO_;
     mutable std::vector<Vec4> metaReadbackScratch_;
+    mutable std::vector<Vec4> featReadbackScratch_;
+    mutable std::vector<Vec4> pillarReadbackScratch_;
 };
 
 } // namespace cybercab

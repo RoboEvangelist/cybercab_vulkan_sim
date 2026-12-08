@@ -19,6 +19,8 @@ public:
               const VulkanBuffer& bevFeatSSBO,
               const VulkanBuffer& bevMetaSSBO,
               const VulkanBuffer& bevPillarSSBO);
+    void initTrackPriorsOnly(const VulkanContext& ctx, const SimConfig& cfg);
+    void uploadTrackPriors(const std::vector<TrackPriorGpu>& tracks);
     void resetVoxels();
     void destroy();
 

@@ -30,6 +30,19 @@ struct alignas(16) BevSpatialPC {
     float maxY;
 };
 
+const Vec4* mapOrDownloadVec4(const VulkanBuffer& buf,
+                              std::vector<Vec4>& scratch,
+                              size_t count) {
+  if (buf.handle() == VK_NULL_HANDLE) return nullptr;
+  if (buf.mappedData()) {
+    if (buf.isHostCached()) buf.invalidateCache();
+    return static_cast<const Vec4*>(buf.mappedData());
+  }
+  scratch.resize(count);
+  buf.downloadVector(scratch);
+  return scratch.data();
+}
+
 } // namespace
 
 BEVFormer::~BEVFormer() {
@@ -94,9 +107,17 @@ void BEVFormer::init(const VulkanContext& ctx, const SimConfig& cfg,
     prevBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     warpedBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     warpedBevMetaSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    currBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    const bool hostPillars = cfg.isPureGaussian();
+    if (hostPillars) {
+      currBevFeatSSBO_.createHostReadback(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      pillarHeightSSBO_.createHostReadback(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      featReadbackScratch_.resize(static_cast<size_t>(nx_ * ny_ * 4));
+      pillarReadbackScratch_.resize(static_cast<size_t>(nx_ * ny_));
+    } else {
+      currBevFeatSSBO_.create(*ctx_, featBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      pillarHeightSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     currBevMetaSSBO_.createHostReadback(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    pillarHeightSSBO_.create(*ctx_, metaBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     metaReadbackScratch_.resize(static_cast<size_t>(nx_ * ny_));
 
     tempSet_ = temporalPipe_.allocateDescriptorSet();
@@ -227,29 +248,34 @@ void BEVFormer::copyCurrToPrev(VkCommandBuffer cmd) const {
 
 BevSummary BEVFormer::readbackSummary() const {
   const size_t total = static_cast<size_t>(nx_ * ny_);
-  const Vec4* metaPtr = nullptr;
-  if (currBevMetaSSBO_.isHostCached() && currBevMetaSSBO_.mappedData()) {
-    currBevMetaSSBO_.invalidateCache();
-    metaPtr = static_cast<const Vec4*>(currBevMetaSSBO_.mappedData());
-  } else {
-    metaReadbackScratch_.resize(total);
-    currBevMetaSSBO_.downloadVector(metaReadbackScratch_);
-    metaPtr = metaReadbackScratch_.data();
-  }
+  const Vec4* metaPtr =
+    mapOrDownloadVec4(currBevMetaSSBO_, metaReadbackScratch_, total);
   double sumObs = 0.0;
   double sumVar = 0.0;
   int obsCnt = 0;
-  for (size_t i = 0; i < total; ++i) {
-    const auto& m = metaPtr[i];
-    sumObs += m.x;
-    sumVar += m.y;
-    if (m.x > 0.25f) obsCnt++;
+  if (metaPtr) {
+    for (size_t i = 0; i < total; ++i) {
+      const auto& m = metaPtr[i];
+      sumObs += m.x;
+      sumVar += m.y;
+      if (m.x > 0.25f) obsCnt++;
+    }
   }
   BevSummary out;
   out.meanObservability = static_cast<float>(sumObs / std::max<size_t>(1, total));
   out.meanEpistemicVar = static_cast<float>(sumVar / std::max<size_t>(1, total));
   out.observedCells = obsCnt;
   return out;
+}
+
+spatial::BevPillarHostView BEVFormer::acquireHostView() const {
+  const size_t total = static_cast<size_t>(nx_ * ny_);
+  return {
+    mapOrDownloadVec4(currBevFeatSSBO_, featReadbackScratch_, total * 4u),
+    mapOrDownloadVec4(currBevMetaSSBO_, metaReadbackScratch_, total),
+    mapOrDownloadVec4(pillarHeightSSBO_, pillarReadbackScratch_, total),
+    nx_,
+    ny_};
 }
 
 } // namespace cybercab
