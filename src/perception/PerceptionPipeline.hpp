@@ -10,6 +10,10 @@
 #include "perception/PerceptionTypes.hpp"
 #include "perception/SoilDetector.hpp"
 #include "perception/WorldModel.hpp"
+#include "perception/pipeline/IDetectorBackend.hpp"
+#include "perception/pipeline/IFrontEndBackend.hpp"
+#include "perception/pipeline/ISoilBackend.hpp"
+#include "perception/pipeline/ITrackerBackend.hpp"
 #include "perception/spatial/ISpatialBackend.hpp"
 #include "perception/sota/GaussianFormer3DPipeline.hpp"
 #include "perception/sota/HJepaHierarchy.hpp"
@@ -57,14 +61,18 @@ public:
                                    bool enableShadows,
                                    GpuProfiler* profiler = nullptr);
 
-    const SoilDetector& soilDetector() const { return soil_; }
-    const BackboneRTDETR& backboneRtdetr() const { return detr_; }
-    const ByteTracker& byteTracker() const { return tracker_; }
+    const SoilDetector& soilDetector() const;
+    const BackboneRTDETR& backboneRtdetr() const;
+    const ByteTracker& byteTracker() const;
     const BEVFormer& bevFormer() const { return bev_; }
     const OccupancyFlowNet& occupancyFlow() const { return occ_; }
     const WorldModel& worldModel() const { return wm_; }
-    const v15::V15Pipeline* v15() const { return v15_.get(); }
+    const v15::V15Pipeline* v15() const;
     const sota::GaussianFormer3DPipeline* gaussianFormer3D() const;
+    const pipeline::ISoilBackend* soilBackend() const noexcept { return soilBackend_.get(); }
+    const pipeline::IFrontEndBackend* frontEndBackend() const noexcept { return frontEndBackend_.get(); }
+    const pipeline::IDetectorBackend* detectorBackend() const noexcept { return detectorBackend_.get(); }
+    const pipeline::ITrackerBackend* trackerBackend() const noexcept { return trackerBackend_.get(); }
     const spatial::ISpatialBackend* spatialBackend() const {
       return spatialBackend_.get();
     }
@@ -73,13 +81,13 @@ public:
 
 private:
     const SimConfig& cfg_;
-    SoilDetector soil_;
-    BackboneRTDETR detr_;
-    ByteTracker tracker_;
     BEVFormer bev_;
     OccupancyFlowNet occ_;
     WorldModel wm_;
-    std::unique_ptr<v15::V15Pipeline> v15_;
+    std::unique_ptr<pipeline::ISoilBackend> soilBackend_;
+    std::unique_ptr<pipeline::IFrontEndBackend> frontEndBackend_;
+    std::unique_ptr<pipeline::IDetectorBackend> detectorBackend_;
+    std::unique_ptr<pipeline::ITrackerBackend> trackerBackend_;
     std::unique_ptr<spatial::ISpatialBackend> spatialBackend_;
     std::unique_ptr<sota::LeWmLatentModel> wmSota_;
     std::unique_ptr<sota::HJepaHierarchy> hjepa_;

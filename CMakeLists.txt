@@ -136,6 +136,7 @@ add_library(cybercab_perception SHARED
     src/perception/sota/GaussianFormer3DPipeline.cpp
     src/perception/spatial/BevPillarSeedExtractor.cpp
     src/perception/spatial/SpatialBackendFactory.cpp
+    src/perception/pipeline/PerceptionPipelineFactories.cpp
     src/perception/sota/LeWmWeights.cpp
     src/perception/sota/LeWmSceneEncoder.cpp
     src/perception/sota/LeWmLatentModel.cpp
