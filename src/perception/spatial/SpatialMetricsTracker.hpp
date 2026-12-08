@@ -56,6 +56,19 @@ struct MissionMetrics {
   bool missionCompleted = false;
 };
 
+struct PipelineStageManifest {
+  std::string soil = "none";
+  std::string frontEnd = "none";
+  std::string detector = "none";
+  std::string tracker = "none";
+  std::string bev = "none";
+  std::string spatial = "none";
+  std::string worldModel = "none";
+  std::string planner = "none";
+  uint64_t totalStageRejectedOutputs = 0u;
+  uint32_t stageFmeaFallbacks = 0u;
+};
+
 struct SpatialMetricsReport {
   std::string label;
   std::string backendId = "none";
@@ -65,6 +78,7 @@ struct SpatialMetricsReport {
   PrecisionMetrics precision{};
   DecisionMetrics decision{};
   MissionMetrics mission{};
+  PipelineStageManifest stages{};
 
   std::string toJson() const;
   std::string toMarkdownRow() const;
@@ -99,6 +113,16 @@ private:
   std::vector<double> wallSamplesMs_;
   std::vector<OBB> gtDynScratch_;
   std::string lastBackendId_ = "none";
+  const char* lastSoilId_ = "none";
+  const char* lastFrontEndId_ = "none";
+  const char* lastDetectorId_ = "none";
+  const char* lastTrackerId_ = "none";
+  const char* lastBevId_ = "none";
+  const char* lastSpatialId_ = "none";
+  const char* lastWorldModelId_ = "none";
+  const char* lastPlannerId_ = "none";
+  uint64_t stageRejectedOutputs_ = 0u;
+  uint32_t stageFmeaFallbacks_ = 0u;
   double gpuSumMs_ = 0.0;
   double occFlowGpuSumMs_ = 0.0;
   double spatialCpuSumMs_ = 0.0;

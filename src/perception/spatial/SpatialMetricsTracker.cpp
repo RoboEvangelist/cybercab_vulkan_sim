@@ -37,6 +37,11 @@ void SpatialMetricsTracker::reserve(size_t maxFrames) {
 void SpatialMetricsTracker::reset() {
   wallSamplesMs_.clear();
   lastBackendId_ = "none";
+  lastSoilId_ = "none"; lastFrontEndId_ = "none";
+  lastDetectorId_ = "none"; lastTrackerId_ = "none";
+  lastBevId_ = "none"; lastSpatialId_ = "none";
+  lastWorldModelId_ = "none"; lastPlannerId_ = "none";
+  stageRejectedOutputs_ = 0u; stageFmeaFallbacks_ = 0u;
   gpuSumMs_ = 0.0;
   occFlowGpuSumMs_ = 0.0;
   spatialCpuSumMs_ = 0.0;
@@ -77,6 +82,25 @@ void SpatialMetricsTracker::recordFrame(const SpatialFrameSample& s) {
   wallSamplesMs_.push_back(s.frameWallMs);
   if (perc.spatialBackend.active && perc.spatialBackend.backendId) {
     lastBackendId_ = perc.spatialBackend.backendId;
+    lastSpatialId_ = perc.spatialBackend.backendId;
+  }
+  auto trackStage = [&](const pipeline::StageModuleTelemetry& m, const char*& dst) {
+    if (m.active && m.backendId) dst = m.backendId;
+    stageRejectedOutputs_ += m.rejectedInvalidCount;
+    if (m.fmeaFallback) ++stageFmeaFallbacks_;
+  };
+  if (perc.pipelineModules.active) {
+    trackStage(perc.pipelineModules.soil, lastSoilId_);
+    trackStage(perc.pipelineModules.frontEnd, lastFrontEndId_);
+    trackStage(perc.pipelineModules.detector, lastDetectorId_);
+    trackStage(perc.pipelineModules.tracker, lastTrackerId_);
+    trackStage(perc.pipelineModules.bev, lastBevId_);
+    trackStage(perc.pipelineModules.spatial, lastSpatialId_);
+    trackStage(perc.pipelineModules.worldModel, lastWorldModelId_);
+  }
+  if (cmd.plannerBackend.active) {
+    if (cmd.plannerBackend.backendId) lastPlannerId_ = cmd.plannerBackend.backendId;
+    if (cmd.plannerBackend.fmeaFallback) ++stageFmeaFallbacks_;
   }
   gpuSumMs_ += perc.eval.totalPipelineMs;
   const auto occIt = perc.gpuStageMs.find("6_occ_flow");

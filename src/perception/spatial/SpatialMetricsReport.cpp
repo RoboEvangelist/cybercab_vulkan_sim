@@ -29,6 +29,10 @@ SpatialMetricsReport SpatialMetricsTracker::finalize(
   r.mission.stepsRun = steps_;
   r.mission.collisions = collisions_;
   r.mission.missionCompleted = missionCompleted;
+  r.stages = {
+    lastSoilId_, lastFrontEndId_, lastDetectorId_, lastTrackerId_,
+    lastBevId_, lastSpatialId_, lastWorldModelId_, lastPlannerId_,
+    stageRejectedOutputs_, stageFmeaFallbacks_};
   if (steps_ == 0u) return r;
 
   std::vector<double> sorted = wallSamplesMs_;
@@ -103,6 +107,16 @@ std::string SpatialMetricsReport::toJson() const {
     << ",\"min_clear_m\":" << mission.minObstacleClearanceM
     << ",\"mean_speed_ms\":" << mission.meanSpeedMs
     << ",\"completed\":" << (mission.missionCompleted ? "true" : "false")
+    << "},\"stages\":{\"soil\":\"" << stages.soil
+    << "\",\"frontend\":\"" << stages.frontEnd
+    << "\",\"detector\":\"" << stages.detector
+    << "\",\"tracker\":\"" << stages.tracker
+    << "\",\"bev\":\"" << stages.bev
+    << "\",\"spatial\":\"" << stages.spatial
+    << "\",\"world_model\":\"" << stages.worldModel
+    << "\",\"planner\":\"" << stages.planner
+    << "\",\"rejected\":" << stages.totalStageRejectedOutputs
+    << ",\"fallbacks\":" << stages.stageFmeaFallbacks
     << "}}";
   return o.str();
 }
