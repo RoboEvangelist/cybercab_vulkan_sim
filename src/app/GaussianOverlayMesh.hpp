@@ -38,9 +38,23 @@ struct GaussianOverlayStats {
   uint32_t indicesAdded = 0u;
 };
 
+struct ReprojOverlayPoint {
+  Vec3 worldPos{};
+  Vec3 color{};
+};
+
 /// Toggles Gaussian ellipsoid visualization and formats user toast feedback.
 std::string toggleGaussianOverlay(bool& showGaussians,
                                   size_t activeGaussianCount);
+
+/// Collects subsampled 3D points for camera card reprojection overlay from
+/// active voxels when present, or falls back to 3D Gaussians in pure-Gaussian
+/// mode without heap allocations once `outPoints` is reserved.
+void collectReprojOverlayPoints(
+  const std::vector<ActiveVoxel>& voxels,
+  const std::vector<V15Gaussian3D>& gaussians,
+  size_t maxSamples,
+  std::vector<ReprojOverlayPoint>& outPoints);
 
 /// Appends smooth-shaded CCW ellipsoid triangles for valid 3D Gaussians within
 /// vertex, index, and primitive budgets.

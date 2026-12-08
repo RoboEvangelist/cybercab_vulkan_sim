@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/GaussianOverlayMesh.hpp"
 #include "app/V15HudOverlay.hpp"
 #include "config/SimConfig.hpp"
 #include "core/VulkanBuffer.hpp"
@@ -45,6 +46,16 @@ struct ViewerToggleState {
     bool showColliders = true;
     bool showFrustums = false;
     bool showPlanner = true;
+
+  static ViewerToggleState forConfig(const SimConfig& cfg) {
+    ViewerToggleState t{};
+    const bool gaussDefault =
+      cfg.isV15() || cfg.isPureGaussian() || cfg.isGaussianFormer3D();
+    t.showGaussians = gaussDefault;
+    t.showVoxels = !gaussDefault;
+    t.showShadows = cfg.usesVoxelGrid() && cfg.occEnableShadows;
+    return t;
+  }
 };
 
 enum class UiAction : uint8_t {
@@ -170,6 +181,7 @@ private:
     std::vector<UiButton> uiButtonsScratch_;
     struct PanelBounds { float x, y, w, h; };
     std::vector<PanelBounds> uiPanelsScratch_;
+    std::vector<gaussian_overlay::ReprojOverlayPoint> reprojPtsScratch_;
 
     VkSemaphore imageAvailSem_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> renderDoneSems_;

@@ -253,6 +253,7 @@ void VulkanViewer::init(SimConfig& cfg, WorldEngine& world, CameraRigRenderer& r
     uiBatchesScratch_.reserve(16);
     uiButtonsScratch_.reserve(64);
     uiPanelsScratch_.reserve(8);
+    reprojPtsScratch_.reserve(256);
 }
 
 void VulkanViewer::refreshCameraDescriptors(const CameraRigRenderer& rig) {
@@ -1284,16 +1285,18 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
                 }
             }
         } else if (toggles.camOverlay == CamOverlayMode::VoxelReproj) {
-            const size_t step = std::max<size_t>(1, perc.activeVoxels.size() / 220);
-            for (size_t i = 0; i < perc.activeVoxels.size(); i += step) {
-                const auto& v = perc.activeVoxels[i];
-                Vec2 px; float depth = 0.0f;
-                if (rig.projectWorldToPixel(c, {v.wx, v.wy, v.wz}, px, depth)) {
+            gaussian_overlay::collectReprojOverlayPoints(
+              perc.activeVoxels, perc.v15Gaussians, 220u, reprojPtsScratch_);
+            for (const auto& pt : reprojPtsScratch_) {
+                Vec2 px;
+                float depth = 0.0f;
+                if (rig.projectWorldToPixel(c, pt.worldPos, px, depth)) {
                     const float uN = px.x / static_cast<float>(rig.camWidth());
                     const float vN = px.y / static_cast<float>(rig.camHeight());
                     if (uN >= 0.0f && uN <= 1.0f && vN >= 0.0f && vN <= 1.0f) {
-                        const Vec3 sc = semanticColor(v.sem);
-                        uiRect(cx + uN * cardW - 1.5f, iy + vN * camImgH - 1.5f, 3.0f, 3.0f, {sc.x, sc.y, sc.z, 0.85f});
+                        uiRect(cx + uN * cardW - 1.5f, iy + vN * camImgH - 1.5f,
+                               3.0f, 3.0f,
+                               {pt.color.x, pt.color.y, pt.color.z, 0.85f});
                     }
                 }
             }

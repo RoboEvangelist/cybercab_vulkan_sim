@@ -1,13 +1,26 @@
 #include "config/SimConfig.hpp"
 
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace cybercab {
 
 namespace {
+
+std::mutex& customSpatialModesMutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::unordered_set<std::string>& customSpatialModes() {
+  static std::unordered_set<std::string> s;
+  return s;
+}
 
 template <typename T>
 T readOr(const YAML::Node& node, const char* key, const T& fallback) {
@@ -36,7 +49,24 @@ bool SimConfig::isValidResMode(const std::string& mode) {
 }
 
 bool SimConfig::isValidSpatialRepMode(const std::string& mode) {
-  return mode == "legacy" || mode == "gaussianformer3d";
+  return mode == "auto" || mode == "gaussians" || mode == "legacy" ||
+         mode == "gaussianformer3d" || isCustomSpatialRepMode(mode);
+}
+
+void SimConfig::registerCustomSpatialRepMode(const std::string& mode) {
+  if (mode.empty()) return;
+  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
+  customSpatialModes().insert(mode);
+}
+
+void SimConfig::unregisterCustomSpatialRepMode(const std::string& mode) {
+  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
+  customSpatialModes().erase(mode);
+}
+
+bool SimConfig::isCustomSpatialRepMode(const std::string& mode) {
+  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
+  return customSpatialModes().count(mode) != 0u;
 }
 
 bool SimConfig::isValidWorldModelMode(const std::string& mode) {
@@ -331,7 +361,8 @@ SimConfig SimConfig::loadFromYaml(const std::string& path) {
   }
   if (!SimConfig::isValidSpatialRepMode(cfg.spatialRepMode)) {
     throw std::runtime_error(
-      "simulation.spatial_rep_mode must be \"legacy\" or \"gaussianformer3d\", got \"" +
+      "simulation.spatial_rep_mode must be \"auto\", \"gaussians\", "
+      "\"legacy\", or \"gaussianformer3d\", got \"" +
       cfg.spatialRepMode + "\"");
   }
   if (!SimConfig::isValidWorldModelMode(cfg.worldModelMode)) {

@@ -136,10 +136,22 @@ struct SimConfig {
     bool isV15() const { return pipelineVersion == "v15"; }
   std::string lightingMode = "day";
   bool isNightGlare() const { return lightingMode == "night_glare"; }
-  // Stage-1 3D spatial representation selector: "legacy" | "gaussianformer3d"
-  std::string spatialRepMode = "legacy";
+  // 3D spatial representation selector: "auto" (v14=voxels, v15=gaussians) | "gaussians" | "legacy" | "gaussianformer3d"
+  std::string spatialRepMode = "auto";
+  bool isPureGaussian() const {
+    return spatialRepMode == "gaussians" ||
+           (spatialRepMode == "auto" && isV15()) ||
+           isCustomSpatialRepMode(spatialRepMode);
+  }
   bool isGaussianFormer3D() const { return spatialRepMode == "gaussianformer3d"; }
+  bool usesGaussianFormerStage() const {
+    return isGaussianFormer3D() || (isPureGaussian() && !isV15());
+  }
+  bool usesVoxelGrid() const { return !isPureGaussian(); }
   static bool isValidSpatialRepMode(const std::string& mode);
+  static void registerCustomSpatialRepMode(const std::string& mode);
+  static void unregisterCustomSpatialRepMode(const std::string& mode);
+  static bool isCustomSpatialRepMode(const std::string& mode);
   // Stage-2/3 World Model selector: "legacy" | "lewm" | "hjepa"
   std::string worldModelMode = "legacy";
   bool isLeWorldModel() const { return worldModelMode == "lewm"; }

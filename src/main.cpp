@@ -102,7 +102,7 @@ CliArgs parseArgs(int argc, char** argv) {
     } else if (a == "--help" || a == "-h") {
       std::cout
         << "Usage: cybercab_sim [--config path.yaml] [--pipeline v14|v15]"
-        << " [--spatial-rep legacy|gaussianformer3d]"
+        << " [--spatial-rep auto|gaussians|legacy|gaussianformer3d]"
         << " [--world-model legacy|lewm|hjepa] [--world-model-weights path.bin]"
         << " [--lighting day|night_glare] [--headless] [--steps N] "
         << "[--scenario nominal|jaywalk|occluded|hardbrake|soil_front|"
@@ -169,12 +169,16 @@ int main(int argc, char** argv) {
         }
         if (!args.spatialRepMode.empty()) {
             if (!cybercab::SimConfig::isValidSpatialRepMode(args.spatialRepMode)) {
-                throw std::runtime_error("--spatial-rep must be \"legacy\" or \"gaussianformer3d\", got \"" + args.spatialRepMode + "\"");
+                throw std::runtime_error(
+                  "--spatial-rep must be auto|gaussians|legacy|gaussianformer3d, got \"" +
+                  args.spatialRepMode + "\"");
             }
             cfg.spatialRepMode = args.spatialRepMode;
         }
         if (!cybercab::SimConfig::isValidSpatialRepMode(cfg.spatialRepMode)) {
-            throw std::runtime_error("spatial_rep_mode must be \"legacy\" or \"gaussianformer3d\", got \"" + cfg.spatialRepMode + "\"");
+            throw std::runtime_error(
+              "spatial_rep_mode must be auto|gaussians|legacy|gaussianformer3d, got \"" +
+              cfg.spatialRepMode + "\"");
         }
         if (!args.worldModelMode.empty()) {
             if (!cybercab::SimConfig::isValidWorldModelMode(args.worldModelMode)) {
@@ -280,6 +284,8 @@ int main(int argc, char** argv) {
                         std::cout << " gf3d=" << percOut.gaussianFormer3D.gaussianCount
                                   << " corr=" << percOut.gaussianFormer3D.camCorroboratedCount
                                   << " splat=" << percOut.gaussianFormer3D.splattedVoxelCount;
+                    } else if (!percOut.v15Gaussians.empty()) {
+                        std::cout << " gauss=" << percOut.v15Gaussians.size();
                     }
                     std::cout << "\n";
                 }
@@ -298,10 +304,11 @@ int main(int argc, char** argv) {
         profiler.init(ctx, 64);
         std::cout << "Vulkan Interactive GPU: " << ctx.deviceName() << "\n";
 
-        cybercab::ViewerToggleState toggles;
-        toggles.showShadows = cfg.occEnableShadows;
+        cybercab::ViewerToggleState toggles =
+          cybercab::ViewerToggleState::forConfig(cfg);
         if (cfg.initialViewMode == "fsd") toggles.viewMode = cybercab::ViewMode::FsdVoxel;
         else if (cfg.initialViewMode == "bev") toggles.viewMode = cybercab::ViewMode::BevTactical;
+        else if (cfg.initialViewMode == "reality") toggles.viewMode = cybercab::ViewMode::RealityView;
 
         cybercab::ManualInput manual;
         std::string toastMsg = "Vulkan 8-Cam Perception Ready (" + ctx.deviceName() + ")";

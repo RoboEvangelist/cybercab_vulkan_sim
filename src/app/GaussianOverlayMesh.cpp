@@ -109,6 +109,32 @@ std::string toggleGaussianOverlay(bool& showGaussians,
          " ellipsoids)";
 }
 
+void collectReprojOverlayPoints(
+    const std::vector<ActiveVoxel>& voxels,
+    const std::vector<V15Gaussian3D>& gaussians,
+    size_t maxSamples,
+    std::vector<ReprojOverlayPoint>& outPoints) {
+  outPoints.clear();
+  const size_t cap = std::max<size_t>(1u, maxSamples);
+  if (!voxels.empty()) {
+    const size_t step = std::max<size_t>(1u, voxels.size() / cap);
+    for (size_t i = 0u; i < voxels.size(); i += step) {
+      const auto& v = voxels[i];
+      outPoints.push_back({{v.wx, v.wy, v.wz}, sota::semanticDefaultColor(v.sem)});
+    }
+    return;
+  }
+  if (!gaussians.empty()) {
+    const size_t step = std::max<size_t>(1u, gaussians.size() / cap);
+    for (size_t i = 0u; i < gaussians.size(); i += step) {
+      const auto& g = gaussians[i];
+      if (!isValidGaussian(g, 0.15f)) continue;
+      outPoints.push_back(
+        {{g.meanOpacity.x, g.meanOpacity.y, g.meanOpacity.z}, resolveColor(g)});
+    }
+  }
+}
+
 GaussianOverlayStats appendGaussianEllipsoids(
   const std::vector<V15Gaussian3D>& gaussians,
   std::vector<SceneVertex>& outVerts,
