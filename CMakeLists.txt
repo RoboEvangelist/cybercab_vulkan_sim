@@ -150,6 +150,7 @@ add_library(cybercab_planning SHARED
     src/app/GaussianOverlayMesh.cpp
     src/app/V15HudOverlay.cpp
     src/planning/QuinticRssSafety.cpp
+    src/planning/pipeline/QuinticRssPolicy.cpp
     src/planning/TrajectoryPlanner.cpp
     src/planning/v15/AutoregSafety.cpp
     src/planning/v15/GaussianRolloutScorer.cpp
