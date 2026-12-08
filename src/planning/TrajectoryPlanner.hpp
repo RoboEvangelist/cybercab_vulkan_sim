@@ -2,6 +2,7 @@
 
 #include "config/SimConfig.hpp"
 #include "perception/PerceptionTypes.hpp"
+#include "perception/spatial/SpatialObstacleView.hpp"
 #include "world/WorldEngine.hpp"
 
 namespace cybercab {
@@ -20,7 +21,7 @@ private:
     mutable std::vector<float> corridorArcScratch_;
     mutable std::vector<Vec3> candCenterScratch_;
     mutable std::vector<Vec3> candLeftScratch_;
-    mutable std::vector<const ActiveVoxel*> candVoxScratch_;
+    mutable std::vector<spatial::RoadObstacleSample> candObsScratch_;
 
     static float quinticLateralOffset(float d0, float d1, float tNorm);
     void buildRssCorridor(const EgoState& ego, const ClosedCatmullRomCurve3& centerline,

@@ -1,5 +1,6 @@
 #include "planning/v15/AutoregressivePolicy.hpp"
 #include "perception/v15/RoadGaussianSoA.hpp"
+#include "perception/spatial/SpatialObstacleView.hpp"
 #include "planning/RssCorridor.hpp"
 #include "planning/SafetyCommon.hpp"
 #include "planning/sota/WorldModelGuidance.hpp"
@@ -161,7 +162,11 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
   float bestScore = std::numeric_limits<float>::infinity();
 
   thread_local RoadGaussianSoA roadGaussians;
-  roadGaussians.packRoadBlocking(perc.v15Gaussians);
+  if (perc.activeVoxels.empty()) {
+    roadGaussians.packRoadBlockingWithOnRoadStatic(world, perc.spatialGaussians());
+  } else {
+    roadGaussians.packRoadBlocking(perc.spatialGaussians());
+  }
 
   for (int c = 0; c < kNumLaneCands; ++c) {
     const float baseC = sirenYield
@@ -214,15 +219,13 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
                     obsCost += p.blindSpotBlockCost;
                 }
             }
-            int blindVox = 0;
             const float tgtLatRel = candOffsets[c] - currentLat;
-            for (const auto& v : perc.activeVoxels) {
-                if (v.sem != SemanticClass::Vehicle || v.wy > kVoxelMaxHeightM || v.confidence <= p.voxelMinConf) continue;
-                const float sV = sE * (v.wx - egoObbCx) + cE * (v.wz - egoObbCz);
-                const float lV = cE * (v.wx - ego.pos.x) - sE * (v.wz - ego.pos.z);
-                if (sV > kBlindVoxMinX && sV < kBlindVoxMaxX && std::abs(lV - tgtLatRel) < kBlindVoxLatM) ++blindVox;
+            if (spatial::hasBlindSpotVehicleObstacle(
+                  perc, ego, egoObbCx, egoObbCz, tgtLatRel,
+                  kBlindVoxMinX, kBlindVoxMaxX, kBlindVoxLatM,
+                  kVoxelMaxHeightM, p.voxelMinConf)) {
+              obsCost += p.blindSpotBlockCost * 0.5f;
             }
-            if (blindVox >= kBlindVoxMinCnt) obsCost += p.blindSpotBlockCost * 0.5f;
         }
 
         int voxHits = 0;
@@ -236,30 +239,28 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
             const Vec3 wpTan{seg.x / segL, 0.0f, seg.z / segL};
             const Vec3 wpObb = wp + wpTan * ego.centerOffsetForward, wpFront = wp + wpTan * (ego.centerOffsetForward + ego.hz * 0.85f);
             if (distAlong <= kVoxelMaxDistM) {
-                for (size_t k = 0; k < perc.activeVoxels.size(); k += 2) {
-                    const auto& v = perc.activeVoxels[k];
-                    if (v.wy > kVoxelMaxHeightM ||
-                        v.confidence <= p.voxelMinConf ||
-                        v.sem == SemanticClass::Overhang ||
-                        v.sem == SemanticClass::SignalSign ||
-                        v.sem == SemanticClass::Curb) {
-                      continue;
+                spatial::forEachRoadObstacle(
+                  world, perc, p.voxelMinConf, kVoxelMaxHeightM, 2u,
+                  [&](const spatial::RoadObstacleSample& obs) {
+                    if (perc.activeVoxels.empty() &&
+                        obs.sem != SemanticClass::Static) {
+                      return;
                     }
-                    if (v.sem == SemanticClass::Static &&
-                        !isGroundedStaticVoxel(v)) {
-                      continue;
-                    }
-                    const float r = (v.sem == SemanticClass::Pedestrian) ? kVoxelPedRadM : kVoxelVehRadM;
-                    const float vxP = v.wx + v.vx * std::min(1.5f, tPred), vzP = v.wz + v.vz * std::min(1.5f, tPred);
-                    const float d = std::min(std::hypot(wpObb.x - vxP, wpObb.z - vzP), std::hypot(wpFront.x - vxP, wpFront.z - vzP));
+                    const float r =
+                      ((obs.sem == SemanticClass::Pedestrian) ? kVoxelPedRadM : kVoxelVehRadM) +
+                      obs.radiusPadM;
+                    const float tClamped = std::min(1.5f, tPred);
+                    const float oxP = obs.wx + obs.vx * tClamped;
+                    const float ozP = obs.wz + obs.vz * tClamped;
+                    const float d = std::min(
+                      std::hypot(wpObb.x - oxP, wpObb.z - ozP),
+                      std::hypot(wpFront.x - oxP, wpFront.z - ozP));
                     if (d < r) {
-                      if (v.sem == SemanticClass::Static &&
-                          !isOnRoadBlockingStaticVoxel(world, v)) {
-                        continue;
-                      }
-                      ++voxHits; voxCost += (r - d) * kVoxelCostGain; candLeadGap[c] = std::min(candLeadGap[c], distAlong);
+                      ++voxHits;
+                      voxCost += (r - d) * kVoxelCostGain;
+                      candLeadGap[c] = std::min(candLeadGap[c], distAlong);
                     }
-                }
+                  });
             }
             for (size_t i = 0; i < perc.tracks.size(); ++i) {
                 const auto& tr = perc.tracks[i];

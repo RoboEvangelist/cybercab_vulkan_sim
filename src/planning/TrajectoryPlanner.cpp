@@ -13,6 +13,7 @@ namespace cybercab {
 TrajectoryPlanner::TrajectoryPlanner(const SimConfig& cfg) : cfg_(cfg) {
     corridorScratch_.reserve(40);
     corridorArcScratch_.reserve(40);
+    candObsScratch_.reserve(256);
 }
 
 void TrajectoryPlanner::buildRssCorridor(const EgoState& ego, const ClosedCatmullRomCurve3& centerline,
@@ -80,18 +81,17 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
   const bool degradedSoilCaution =
     (blindedFwdCams == 2) && safety::isCameraBlinded(perc.soilCameras[5]);
 
-    candVoxScratch_.clear();
+    candObsScratch_.clear();
     const float candMaxRadSq = (lookaheadDist + 10.0f) * (lookaheadDist + 10.0f);
-    for (size_t k = 0; k < perc.activeVoxels.size(); k += 2) {
-        const auto& v = perc.activeVoxels[k];
-        if (v.wy > 2.2f || v.sem == SemanticClass::Overhang ||
-            v.sem == SemanticClass::SignalSign || v.sem == SemanticClass::Curb) continue;
-        const float dx = v.wx - ego.pos.x;
-        const float dz = v.wz - ego.pos.z;
+    spatial::forEachRoadObstacle(
+      world, perc, 0.35f, 2.2f, 2u,
+      [&](const spatial::RoadObstacleSample& obs) {
+        const float dx = obs.wx - ego.pos.x;
+        const float dz = obs.wz - ego.pos.z;
         if (dx * dx + dz * dz <= candMaxRadSq) {
-            candVoxScratch_.push_back(&v);
+          candObsScratch_.push_back(obs);
         }
-    }
+      });
 
     for (int c = 0; c < numCand; ++c) {
         const float targetLat = candidateOffsets[c];
@@ -110,15 +110,15 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
 
             if (s > 1) {
                 const float tPred = distAlong / std::max(4.0f, ego.speed);
-                for (const ActiveVoxel* vp : candVoxScratch_) {
-                    const auto& v = *vp;
-                    const float predVx = v.wx + v.vx * std::min(1.8f, tPred);
-                    const float predVz = v.wz + v.vz * std::min(1.8f, tPred);
-                    const float dObs = std::hypot(wp.x - predVx, wp.z - predVz);
-                    const float safeRadius = ((v.sem == SemanticClass::Pedestrian) ? 2.1f : 1.55f)
-                                           + clampf(v.epistemicSigma * 0.35f, 0.0f, 0.7f);
+                for (const auto& obs : candObsScratch_) {
+                    const float predOx = obs.wx + obs.vx * std::min(1.8f, tPred);
+                    const float predOz = obs.wz + obs.vz * std::min(1.8f, tPred);
+                    const float dObs = std::hypot(wp.x - predOx, wp.z - predOz);
+                    const float safeRadius =
+                      ((obs.sem == SemanticClass::Pedestrian) ? 2.1f : 1.55f) +
+                      obs.radiusPadM + clampf(obs.sigma * 0.35f, 0.0f, 0.7f);
                     if (dObs < safeRadius) {
-                        collisionCost += (safeRadius - dObs) * ((v.sem == SemanticClass::Pedestrian) ? 650.0f : 340.0f);
+                        collisionCost += (safeRadius - dObs) * ((obs.sem == SemanticClass::Pedestrian) ? 650.0f : 340.0f);
                         minLeadDist = std::min(minLeadDist, distAlong);
                     }
                 }
@@ -271,29 +271,34 @@ void TrajectoryPlanner::plan(WorldEngine& world, const PerceptionFrameOutput& pe
     }
 
     const float maxVoxCorrRadSq = (rssDist + 10.0f) * (rssDist + 10.0f);
-    for (const auto& v : perc.activeVoxels) {
-        if (v.wy > 2.1f || v.sem == SemanticClass::Overhang ||
-            v.sem == SemanticClass::SignalSign || v.sem == SemanticClass::Curb ||
-            v.confidence <= 0.52f) continue;
-        if (v.sem == SemanticClass::Static &&
-            (bestLeadGap >= 12.0f || !v15::isGroundedStaticVoxel(v) ||
-             !v15::isOnRoadBlockingStaticVoxel(world, v))) continue;
-        const float vdx = v.wx - ego.pos.x, vdz = v.wz - ego.pos.z;
-        if (vdx * vdx + vdz * vdz > maxVoxCorrRadSq) continue;
-        float fwd = 0.0f, lat = 0.0f, vtX = sinEgo, vtZ = cosEgo;
-        rss::projectOntoPolyline(corridorScratch_, corridorArcScratch_, v.wx, v.wz, fwd, lat, vtX, vtZ);
-        const float corr = (v.sem == SemanticClass::Pedestrian) ? 1.50f : 1.25f;
-        if (fwd > -0.15f && fwd < rssDist + 4.0f && lat < corr) {
-            minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, fwd));
-            if (fwd <= rssDist * 0.88f) {
-                desiredSpeed = 0.0f;
-                behavior = (v.sem == SemanticClass::Pedestrian) ? "YIELDING_PEDESTRIAN" : "FOLLOWING_LEAD";
-                if (ego.speed > 0.15f) aebTriggered = true;
-            } else if (fwd <= rssDist + 1.5f) {
-                desiredSpeed = std::min(desiredSpeed, 2.5f);
-            }
+    spatial::forEachRoadObstacle(
+      world, perc, 0.52f, 2.1f, 1u,
+      [&](const spatial::RoadObstacleSample& obs) {
+        if (obs.sem == SemanticClass::Static && !perc.activeVoxels.empty() &&
+            bestLeadGap >= 12.0f) {
+          return;
         }
-    }
+        const float vdx = obs.wx - ego.pos.x;
+        const float vdz = obs.wz - ego.pos.z;
+        if (vdx * vdx + vdz * vdz > maxVoxCorrRadSq) return;
+        float fwd = 0.0f, lat = 0.0f, vtX = sinEgo, vtZ = cosEgo;
+        rss::projectOntoPolyline(corridorScratch_, corridorArcScratch_,
+                                 obs.wx, obs.wz, fwd, lat, vtX, vtZ);
+        const float corr =
+          ((obs.sem == SemanticClass::Pedestrian) ? 1.50f : 1.25f) +
+          obs.radiusPadM;
+        if (fwd > -0.15f && fwd < rssDist + 4.0f && lat < corr) {
+          minForwardObsDist = std::min(minForwardObsDist, std::max(0.0f, fwd));
+          if (fwd <= rssDist * 0.88f) {
+            desiredSpeed = 0.0f;
+            behavior = (obs.sem == SemanticClass::Pedestrian)
+              ? "YIELDING_PEDESTRIAN" : "FOLLOWING_LEAD";
+            if (ego.speed > 0.15f) aebTriggered = true;
+          } else if (fwd <= rssDist + 1.5f) {
+            desiredSpeed = std::min(desiredSpeed, 2.5f);
+          }
+        }
+      });
 
   const int egoLane = (currentLat >= 0.0f) ? 1 : 0;
   const SignalPhase laneSig = world.signalPhaseForLane(egoLane);
