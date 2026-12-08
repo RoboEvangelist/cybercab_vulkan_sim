@@ -243,6 +243,7 @@ add_executable(cybercab_tests
     tests/test_spatial_backend_abstraction.cpp
     tests/test_v15_pure_gaussian_default.cpp
     tests/test_spatial_metrics_benchmark.cpp
+    tests/test_pipeline_contracts_and_crtp.cpp
 )
 add_dependencies(cybercab_tests compile_shaders)
 target_link_libraries(cybercab_tests PRIVATE
