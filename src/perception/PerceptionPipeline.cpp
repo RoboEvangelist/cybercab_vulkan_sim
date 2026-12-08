@@ -7,32 +7,52 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace cybercab {
 namespace {
+
 template <typename T>
 const T& requireModule(const T* ptr, const char* name) {
-  if (!ptr) throw std::logic_error(std::string("Requested concrete module not active: ") + name);
+  if (!ptr) {
+    throw std::logic_error(std::string("Requested concrete module not active: ") + name);
+  }
   return *ptr;
 }
+
 }  // namespace
 
-PerceptionPipeline::PerceptionPipeline(const SimConfig& cfg) : cfg_(cfg) {
-    trackPriorsScratch_.resize(static_cast<size_t>(cfg.btMaxTracks));
-    pillarSeedScratch_.reserve(
-      static_cast<size_t>(std::max(1, cfg.bevNx * cfg.bevNy)) * 2u);
-    gtDynScratch_.reserve(32);
-    gtInRangeScratch_.reserve(32);
+PerceptionPipeline::PerceptionPipeline(const SimConfig& cfg,
+                                       PerceptionPipelineModules modules)
+    : cfg_(cfg),
+      soilBackend_(std::move(modules.soil)),
+      frontEndBackend_(std::move(modules.frontEnd)),
+      detectorBackend_(std::move(modules.detector)),
+      trackerBackend_(std::move(modules.tracker)),
+      bevBackend_(std::move(modules.bev)),
+      spatialBackend_(std::move(modules.spatial)),
+      worldModelBackend_(std::move(modules.worldModel)) {
+  trackPriorsScratch_.resize(static_cast<size_t>(cfg.btMaxTracks));
+  pillarSeedScratch_.reserve(
+    static_cast<size_t>(std::max(1, cfg.bevNx * cfg.bevNy)) * 2u);
+  gtDynScratch_.reserve(32);
+  gtInRangeScratch_.reserve(32);
 }
 
 const SoilDetector& PerceptionPipeline::soilDetector() const {
-  return requireModule(pipeline::SoilBackendFactory::tryGetGpuSoilDetector(soilBackend_.get()), "SoilDetector");
+  return requireModule(
+    pipeline::SoilBackendFactory::tryGetGpuSoilDetector(soilBackend_.get()),
+    "SoilDetector");
 }
 const BackboneRTDETR& PerceptionPipeline::backboneRtdetr() const {
-  return requireModule(pipeline::DetectorBackendFactory::tryGetRtDetr(detectorBackend_.get()), "BackboneRTDETR");
+  return requireModule(
+    pipeline::DetectorBackendFactory::tryGetRtDetr(detectorBackend_.get()),
+    "BackboneRTDETR");
 }
 const ByteTracker& PerceptionPipeline::byteTracker() const {
-  return requireModule(pipeline::TrackerBackendFactory::tryGetByteTracker(trackerBackend_.get()), "ByteTracker");
+  return requireModule(
+    pipeline::TrackerBackendFactory::tryGetByteTracker(trackerBackend_.get()),
+    "ByteTracker");
 }
 const BEVFormer& PerceptionPipeline::bevFormer() const {
   return requireModule(
@@ -47,10 +67,9 @@ const WorldModel& PerceptionPipeline::worldModel() const {
 const v15::V15Pipeline* PerceptionPipeline::v15() const {
   return pipeline::FrontEndBackendFactory::tryGetV15(frontEndBackend_.get());
 }
-
 const sota::GaussianFormer3DPipeline* PerceptionPipeline::gaussianFormer3D() const {
-    return spatial::SpatialBackendFactory::tryGetGaussianFormer3D(
-      spatialBackend_.get());
+  return spatial::SpatialBackendFactory::tryGetGaussianFormer3D(
+    spatialBackend_.get());
 }
 const sota::LeWmLatentModel* PerceptionPipeline::worldModelSota() const {
   return pipeline::WorldModelBackendFactory::tryGetLeWm(worldModelBackend_.get());
@@ -60,67 +79,67 @@ const sota::HJepaHierarchy* PerceptionPipeline::hjepaHierarchy() const {
 }
 
 void PerceptionPipeline::init(const VulkanContext& ctx, const CameraRigRenderer& rig) {
-    if (!soilBackend_) soilBackend_ = pipeline::SoilBackendFactory::create(cfg_);
-    if (!frontEndBackend_) frontEndBackend_ = pipeline::FrontEndBackendFactory::create(cfg_);
-    if (!detectorBackend_) detectorBackend_ = pipeline::DetectorBackendFactory::create(cfg_);
-    if (!trackerBackend_) trackerBackend_ = pipeline::TrackerBackendFactory::create(cfg_);
-    if (!bevBackend_) bevBackend_ = pipeline::BevBackendFactory::create(cfg_);
-    soilBackend_->init(ctx, cfg_, rig.cameraTensorSSBO());
-    frontEndBackend_->init(ctx, cfg_, rig);
-    detectorBackend_->init(ctx, cfg_, rig.cameraTensorSSBO(), soilBackend_->patchSSBO());
-    trackerBackend_->init(cfg_);
-    if (!spatialBackend_) {
-      spatialBackend_ = spatial::SpatialBackendFactory::create(
-        cfg_, frontEndBackend_->mutableGaussianWorld());
-    }
-    const bool pureGauss =
-      cfg_.isPureGaussian() || (spatialBackend_ && !spatialBackend_->usesVoxelGrid());
-    bevBackend_->init(
-      ctx, cfg_, detectorBackend_->encMemorySSBO(), soilBackend_->patchSSBO(), pureGauss);
-    if (pureGauss) {
-      occ_.initTrackPriorsOnly(ctx, cfg_);
-    } else {
-      occ_.init(ctx, cfg_, bevBackend_->currBevFeatSSBO(),
-                bevBackend_->currBevMetaSSBO(), bevBackend_->pillarHeightSSBO());
-    }
-    if (!worldModelBackend_) {
-      worldModelBackend_ = pipeline::WorldModelBackendFactory::create(cfg_);
-    }
-    worldModelBackend_->init(ctx, cfg_, occ_.trackPriorsSSBO());
-    if (spatialBackend_) {
-      spatialBackend_->init(cfg_);
-    }
+  if (!soilBackend_) soilBackend_ = pipeline::SoilBackendFactory::create(cfg_);
+  if (!frontEndBackend_) frontEndBackend_ = pipeline::FrontEndBackendFactory::create(cfg_);
+  if (!detectorBackend_) detectorBackend_ = pipeline::DetectorBackendFactory::create(cfg_);
+  if (!trackerBackend_) trackerBackend_ = pipeline::TrackerBackendFactory::create(cfg_);
+  if (!bevBackend_) bevBackend_ = pipeline::BevBackendFactory::create(cfg_);
+
+  soilBackend_->init(ctx, cfg_, rig.cameraTensorSSBO());
+  frontEndBackend_->init(ctx, cfg_, rig);
+  detectorBackend_->init(ctx, cfg_, rig.cameraTensorSSBO(), soilBackend_->patchSSBO());
+  trackerBackend_->init(cfg_);
+
+  if (!spatialBackend_) {
+    spatialBackend_ = spatial::SpatialBackendFactory::create(
+      cfg_, frontEndBackend_->mutableGaussianWorld());
+  }
+  const bool pureGauss =
+    cfg_.isPureGaussian() || (spatialBackend_ && !spatialBackend_->usesVoxelGrid());
+  bevBackend_->init(
+    ctx, cfg_, detectorBackend_->encMemorySSBO(), soilBackend_->patchSSBO(), pureGauss);
+  if (pureGauss) {
+    occ_.initTrackPriorsOnly(ctx, cfg_);
+  } else {
+    occ_.init(ctx, cfg_, bevBackend_->currBevFeatSSBO(),
+              bevBackend_->currBevMetaSSBO(), bevBackend_->pillarHeightSSBO());
+  }
+  if (!worldModelBackend_) {
+    worldModelBackend_ = pipeline::WorldModelBackendFactory::create(cfg_);
+  }
+  worldModelBackend_->init(ctx, cfg_, occ_.trackPriorsSSBO());
+  if (spatialBackend_) spatialBackend_->init(cfg_);
 }
 
 void PerceptionPipeline::onCameraResized(const CameraRigRenderer& rig) {
-    if (soilBackend_) soilBackend_->onCameraResized(rig.cameraTensorSSBO());
-    if (detectorBackend_) detectorBackend_->onCameraResized(rig.cameraTensorSSBO(), rig.camWidth(), rig.camHeight());
-    if (frontEndBackend_) frontEndBackend_->onCameraResized(rig);
+  if (soilBackend_) soilBackend_->onCameraResized(rig.cameraTensorSSBO());
+  if (detectorBackend_) {
+    detectorBackend_->onCameraResized(
+      rig.cameraTensorSSBO(), rig.camWidth(), rig.camHeight());
+  }
+  if (frontEndBackend_) frontEndBackend_->onCameraResized(rig);
 }
 
 void PerceptionPipeline::reset() {
-    if (trackerBackend_) trackerBackend_->reset();
-    if (detectorBackend_) detectorBackend_->reset();
-    if (bevBackend_) bevBackend_->reset();
-    occ_.resetVoxels();
-    pillarSeedScratch_.clear();
-    if (spatialBackend_) spatialBackend_->reset();
-    if (frontEndBackend_) frontEndBackend_->reset();
-    if (worldModelBackend_) worldModelBackend_->reset();
+  if (trackerBackend_) trackerBackend_->reset();
+  if (detectorBackend_) detectorBackend_->reset();
+  if (bevBackend_) bevBackend_->reset();
+  occ_.resetVoxels();
+  pillarSeedScratch_.clear();
+  if (spatialBackend_) spatialBackend_->reset();
+  if (frontEndBackend_) frontEndBackend_->reset();
+  if (worldModelBackend_) worldModelBackend_->reset();
 }
 
 void PerceptionPipeline::destroy() {
-    if (worldModelBackend_) { worldModelBackend_->destroy(); worldModelBackend_.reset(); }
-    if (spatialBackend_) {
-        spatialBackend_->reset();
-        spatialBackend_.reset();
-    }
-    if (frontEndBackend_) { frontEndBackend_->destroy(); frontEndBackend_.reset(); }
-    occ_.destroy();
-    if (bevBackend_) { bevBackend_->destroy(); bevBackend_.reset(); }
-    if (trackerBackend_) { trackerBackend_->reset(); trackerBackend_.reset(); }
-    if (detectorBackend_) { detectorBackend_->destroy(); detectorBackend_.reset(); }
-    if (soilBackend_) { soilBackend_->destroy(); soilBackend_.reset(); }
+  if (worldModelBackend_) { worldModelBackend_->destroy(); worldModelBackend_.reset(); }
+  if (spatialBackend_) { spatialBackend_->reset(); spatialBackend_.reset(); }
+  if (frontEndBackend_) { frontEndBackend_->destroy(); frontEndBackend_.reset(); }
+  occ_.destroy();
+  if (bevBackend_) { bevBackend_->destroy(); bevBackend_.reset(); }
+  if (trackerBackend_) { trackerBackend_->reset(); trackerBackend_.reset(); }
+  if (detectorBackend_) { detectorBackend_->destroy(); detectorBackend_.reset(); }
+  if (soilBackend_) { soilBackend_->destroy(); soilBackend_.reset(); }
 }
 
 void PerceptionPipeline::prepareFrameCpu(const WorldEngine& world, float dt,
@@ -148,10 +167,16 @@ void PerceptionPipeline::recordBatch1Gpu(VkCommandBuffer cmd,
                                            float dt, GpuProfiler* profiler) {
   if (frontEndBackend_) frontEndBackend_->recordBatch1Gpu(cmd, profiler, dt);
   const bool soilGpu = soilBackend_ && soilBackend_->usesGpuShader();
-  if (profiler && soilGpu) profiler->beginStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  if (profiler && soilGpu) {
+    profiler->beginStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
   if (soilBackend_) soilBackend_->recordGpu(cmd, cfg_, rig.camWidth(), rig.camHeight());
-  if (profiler && soilGpu) profiler->endStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-  if (detectorBackend_) detectorBackend_->recordGpu(cmd, rig.camWidth(), rig.camHeight(), profiler);
+  if (profiler && soilGpu) {
+    profiler->endStage(cmd, "2_soil_detect", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  }
+  if (detectorBackend_) {
+    detectorBackend_->recordGpu(cmd, rig.camWidth(), rig.camHeight(), profiler);
+  }
 }
 
 void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
@@ -162,11 +187,14 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
                                                     PerceptionFrameOutput& out,
                                                     GpuProfiler* profiler) {
   const EgoState& ego = world.ego();
-  out.pipelineModules = {}; out.pipelineModules.active = true;
+  out.pipelineModules = {};
+  out.pipelineModules.active = true;
   if (frontEndBackend_) frontEndBackend_->finishBatch1Cpu();
   if (soilBackend_) soilBackend_->stepCpu(cfg_, out);
   if (detectorBackend_) detectorBackend_->stepCpu(cfg_, rig, ego, out);
-  if (trackerBackend_) trackerBackend_->stepCpu(cfg_, dt, ego, out, trackPriorsScratch_);
+  if (trackerBackend_) {
+    trackerBackend_->stepCpu(cfg_, dt, ego, out, trackPriorsScratch_);
+  }
 
   const bool pureGauss =
     cfg_.isPureGaussian() || (spatialBackend_ && !spatialBackend_->usesVoxelGrid());
@@ -174,7 +202,6 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
     occ_.uploadTrackPriors(trackPriorsScratch_);
   }
 
-  // GPU Batch 2: BEVFormer -> (optional Voxel OccFlow) -> World Model
   {
     VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
     const bool bevGpu = bevBackend_ && bevBackend_->usesGpuShader();
@@ -229,6 +256,7 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
   } else {
     occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
   }
+
   if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
   out.gaussianFormer3D = {};
   if (spatialBackend_) {
@@ -237,13 +265,19 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
       frontEndBackend_ ? frontEndBackend_->staticMemory() : nullptr,
       frontEndBackend_ ? frontEndBackend_->patchTokenizer() : nullptr, dt};
     spatialBackend_->step(sCtx, out);
+    out.pipelineModules.spatial = {
+      out.spatialBackend.active, out.spatialBackend.backendId,
+      out.spatialBackend.seedCount, out.spatialBackend.primitiveCount,
+      out.spatialBackend.rejectedInvalidCount, false,
+      out.spatialBackend.stageCpuMs};
   }
   if (frontEndBackend_) {
     const std::vector<V15Gaussian3D>* externalPtr =
       (spatialBackend_ && spatialBackend_->producesGaussians())
         ? &out.spatialGaussians()
         : nullptr;
-    frontEndBackend_->finishBatch2(ctx, ego, out, profiler, externalPtr, structureSeeds);
+    frontEndBackend_->finishBatch2(
+      ctx, ego, out, profiler, externalPtr, structureSeeds);
   }
   if (worldModelBackend_) {
     worldModelBackend_->stepCpu(cfg_, world, dt, out);

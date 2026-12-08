@@ -28,9 +28,20 @@
 
 namespace cybercab {
 
+struct PerceptionPipelineModules {
+  std::unique_ptr<pipeline::ISoilBackend> soil;
+  std::unique_ptr<pipeline::IFrontEndBackend> frontEnd;
+  std::unique_ptr<pipeline::IDetectorBackend> detector;
+  std::unique_ptr<pipeline::ITrackerBackend> tracker;
+  std::unique_ptr<pipeline::IBevBackend> bev;
+  std::unique_ptr<spatial::ISpatialBackend> spatial;
+  std::unique_ptr<pipeline::IWorldModelBackend> worldModel;
+};
+
 class PerceptionPipeline {
 public:
-    explicit PerceptionPipeline(const SimConfig& cfg);
+    explicit PerceptionPipeline(const SimConfig& cfg,
+                                PerceptionPipelineModules modules = {});
 
     void init(const VulkanContext& ctx, const CameraRigRenderer& rig);
     void onCameraResized(const CameraRigRenderer& rig);
@@ -79,9 +90,7 @@ public:
     const pipeline::IDetectorBackend* detectorBackend() const noexcept { return detectorBackend_.get(); }
     const pipeline::ITrackerBackend* trackerBackend() const noexcept { return trackerBackend_.get(); }
     const pipeline::IBevBackend* bevBackend() const noexcept { return bevBackend_.get(); }
-    const spatial::ISpatialBackend* spatialBackend() const {
-      return spatialBackend_.get();
-    }
+    const spatial::ISpatialBackend* spatialBackend() const { return spatialBackend_.get(); }
     const pipeline::IWorldModelBackend* worldModelBackend() const noexcept { return worldModelBackend_.get(); }
 
 private:
