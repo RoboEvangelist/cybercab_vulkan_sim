@@ -10,6 +10,7 @@
 #include "perception/PerceptionTypes.hpp"
 #include "perception/SoilDetector.hpp"
 #include "perception/WorldModel.hpp"
+#include "perception/pipeline/IBevBackend.hpp"
 #include "perception/pipeline/IDetectorBackend.hpp"
 #include "perception/pipeline/IFrontEndBackend.hpp"
 #include "perception/pipeline/ISoilBackend.hpp"
@@ -64,7 +65,7 @@ public:
     const SoilDetector& soilDetector() const;
     const BackboneRTDETR& backboneRtdetr() const;
     const ByteTracker& byteTracker() const;
-    const BEVFormer& bevFormer() const { return bev_; }
+    const BEVFormer& bevFormer() const;
     const OccupancyFlowNet& occupancyFlow() const { return occ_; }
     const WorldModel& worldModel() const { return wm_; }
     const v15::V15Pipeline* v15() const;
@@ -73,6 +74,7 @@ public:
     const pipeline::IFrontEndBackend* frontEndBackend() const noexcept { return frontEndBackend_.get(); }
     const pipeline::IDetectorBackend* detectorBackend() const noexcept { return detectorBackend_.get(); }
     const pipeline::ITrackerBackend* trackerBackend() const noexcept { return trackerBackend_.get(); }
+    const pipeline::IBevBackend* bevBackend() const noexcept { return bevBackend_.get(); }
     const spatial::ISpatialBackend* spatialBackend() const {
       return spatialBackend_.get();
     }
@@ -81,13 +83,13 @@ public:
 
 private:
     const SimConfig& cfg_;
-    BEVFormer bev_;
     OccupancyFlowNet occ_;
     WorldModel wm_;
     std::unique_ptr<pipeline::ISoilBackend> soilBackend_;
     std::unique_ptr<pipeline::IFrontEndBackend> frontEndBackend_;
     std::unique_ptr<pipeline::IDetectorBackend> detectorBackend_;
     std::unique_ptr<pipeline::ITrackerBackend> trackerBackend_;
+    std::unique_ptr<pipeline::IBevBackend> bevBackend_;
     std::unique_ptr<spatial::ISpatialBackend> spatialBackend_;
     std::unique_ptr<sota::LeWmLatentModel> wmSota_;
     std::unique_ptr<sota::HJepaHierarchy> hjepa_;
