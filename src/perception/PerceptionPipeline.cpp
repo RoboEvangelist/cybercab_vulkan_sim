@@ -39,6 +39,11 @@ const BEVFormer& PerceptionPipeline::bevFormer() const {
     pipeline::BevBackendFactory::tryGetBevFormer(bevBackend_.get()),
     "BEVFormer");
 }
+const WorldModel& PerceptionPipeline::worldModel() const {
+  return requireModule(
+    pipeline::WorldModelBackendFactory::tryGetGpuWorldModel(worldModelBackend_.get()),
+    "WorldModel");
+}
 const v15::V15Pipeline* PerceptionPipeline::v15() const {
   return pipeline::FrontEndBackendFactory::tryGetV15(frontEndBackend_.get());
 }
@@ -46,6 +51,12 @@ const v15::V15Pipeline* PerceptionPipeline::v15() const {
 const sota::GaussianFormer3DPipeline* PerceptionPipeline::gaussianFormer3D() const {
     return spatial::SpatialBackendFactory::tryGetGaussianFormer3D(
       spatialBackend_.get());
+}
+const sota::LeWmLatentModel* PerceptionPipeline::worldModelSota() const {
+  return pipeline::WorldModelBackendFactory::tryGetLeWm(worldModelBackend_.get());
+}
+const sota::HJepaHierarchy* PerceptionPipeline::hjepaHierarchy() const {
+  return pipeline::WorldModelBackendFactory::tryGetHJepa(worldModelBackend_.get());
 }
 
 void PerceptionPipeline::init(const VulkanContext& ctx, const CameraRigRenderer& rig) {
@@ -72,17 +83,12 @@ void PerceptionPipeline::init(const VulkanContext& ctx, const CameraRigRenderer&
       occ_.init(ctx, cfg_, bevBackend_->currBevFeatSSBO(),
                 bevBackend_->currBevMetaSSBO(), bevBackend_->pillarHeightSSBO());
     }
-    wm_.init(ctx, cfg_, occ_.trackPriorsSSBO());
+    if (!worldModelBackend_) {
+      worldModelBackend_ = pipeline::WorldModelBackendFactory::create(cfg_);
+    }
+    worldModelBackend_->init(ctx, cfg_, occ_.trackPriorsSSBO());
     if (spatialBackend_) {
       spatialBackend_->init(cfg_);
-    }
-    if (cfg_.usesSotaWorldModel()) {
-        wmSota_ = std::make_unique<sota::LeWmLatentModel>();
-        wmSota_->init(cfg_);
-        if (cfg_.isHJepa()) {
-            hjepa_ = std::make_unique<sota::HJepaHierarchy>();
-            hjepa_->reset();
-        }
     }
 }
 
@@ -100,25 +106,16 @@ void PerceptionPipeline::reset() {
     pillarSeedScratch_.clear();
     if (spatialBackend_) spatialBackend_->reset();
     if (frontEndBackend_) frontEndBackend_->reset();
-    if (wmSota_) wmSota_->reset();
-    if (hjepa_) hjepa_->reset();
+    if (worldModelBackend_) worldModelBackend_->reset();
 }
 
 void PerceptionPipeline::destroy() {
-    if (hjepa_) {
-        hjepa_->reset();
-        hjepa_.reset();
-    }
-    if (wmSota_) {
-        wmSota_->reset();
-        wmSota_.reset();
-    }
+    if (worldModelBackend_) { worldModelBackend_->destroy(); worldModelBackend_.reset(); }
     if (spatialBackend_) {
         spatialBackend_->reset();
         spatialBackend_.reset();
     }
     if (frontEndBackend_) { frontEndBackend_->destroy(); frontEndBackend_.reset(); }
-    wm_.destroy();
     occ_.destroy();
     if (bevBackend_) { bevBackend_->destroy(); bevBackend_.reset(); }
     if (trackerBackend_) { trackerBackend_->reset(); trackerBackend_.reset(); }
@@ -173,7 +170,7 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
 
   const bool pureGauss =
     cfg_.isPureGaussian() || (spatialBackend_ && !spatialBackend_->usesVoxelGrid());
-  if (pureGauss) {
+  if (pureGauss || (worldModelBackend_ && worldModelBackend_->usesGpuShader())) {
     occ_.uploadTrackPriors(trackPriorsScratch_);
   }
 
@@ -202,15 +199,18 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
         profiler->endStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
       }
     }
-    if (profiler) {
+    const bool wmGpu = worldModelBackend_ && worldModelBackend_->usesGpuShader();
+    if (profiler && wmGpu) {
       profiler->beginStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-
-    wm_.recordDispatch(cmd, cfg_, ego, static_cast<uint32_t>(trackPriorsScratch_.size()));
-    if (bevBackend_) bevBackend_->copyCurrToPrev(cmd);
-    if (profiler) {
+    if (worldModelBackend_) {
+      worldModelBackend_->recordGpu(
+        cmd, cfg_, ego, static_cast<uint32_t>(trackPriorsScratch_.size()));
+    }
+    if (profiler && wmGpu) {
       profiler->endStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
+    if (bevBackend_) bevBackend_->copyCurrToPrev(cmd);
     ctx.endSingleTimeCommands(cmd);
   }
 
@@ -229,7 +229,6 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
   } else {
     occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
   }
-  wm_.readbackGhosts(out.worldGhosts);
   if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
   out.gaussianFormer3D = {};
   if (spatialBackend_) {
@@ -246,18 +245,8 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
         : nullptr;
     frontEndBackend_->finishBatch2(ctx, ego, out, profiler, externalPtr, structureSeeds);
   }
-  if (wmSota_) {
-    wmSota_->stepFrame(cfg_, world, out, dt, out.worldModelSota);
-    if (hjepa_) {
-      hjepa_->runHierarchy(cfg_, world, out, *wmSota_, wmSota_->lastLatent(),
-                           out.worldModelSota);
-    }
-    if (!out.worldModelSota.fmeaFallbackTriggered) {
-      out.forwardEpistemicSigma += std::max(
-        0.0f, out.worldModelSota.surpriseSigmaDelta - out.v15.surpriseSigmaDelta);
-    }
-  } else {
-    out.worldModelSota = {};
+  if (worldModelBackend_) {
+    worldModelBackend_->stepCpu(cfg_, world, dt, out);
   }
 
   if (profiler) {

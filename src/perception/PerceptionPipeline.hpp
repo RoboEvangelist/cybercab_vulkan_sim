@@ -15,6 +15,7 @@
 #include "perception/pipeline/IFrontEndBackend.hpp"
 #include "perception/pipeline/ISoilBackend.hpp"
 #include "perception/pipeline/ITrackerBackend.hpp"
+#include "perception/pipeline/IWorldModelBackend.hpp"
 #include "perception/spatial/ISpatialBackend.hpp"
 #include "perception/sota/GaussianFormer3DPipeline.hpp"
 #include "perception/sota/HJepaHierarchy.hpp"
@@ -67,9 +68,12 @@ public:
     const ByteTracker& byteTracker() const;
     const BEVFormer& bevFormer() const;
     const OccupancyFlowNet& occupancyFlow() const { return occ_; }
-    const WorldModel& worldModel() const { return wm_; }
+    const WorldModel& worldModel() const;
     const v15::V15Pipeline* v15() const;
     const sota::GaussianFormer3DPipeline* gaussianFormer3D() const;
+    const sota::LeWmLatentModel* worldModelSota() const;
+    const sota::HJepaHierarchy* hjepaHierarchy() const;
+
     const pipeline::ISoilBackend* soilBackend() const noexcept { return soilBackend_.get(); }
     const pipeline::IFrontEndBackend* frontEndBackend() const noexcept { return frontEndBackend_.get(); }
     const pipeline::IDetectorBackend* detectorBackend() const noexcept { return detectorBackend_.get(); }
@@ -78,21 +82,18 @@ public:
     const spatial::ISpatialBackend* spatialBackend() const {
       return spatialBackend_.get();
     }
-    const sota::LeWmLatentModel* worldModelSota() const { return wmSota_.get(); }
-    const sota::HJepaHierarchy* hjepaHierarchy() const { return hjepa_.get(); }
+    const pipeline::IWorldModelBackend* worldModelBackend() const noexcept { return worldModelBackend_.get(); }
 
 private:
     const SimConfig& cfg_;
     OccupancyFlowNet occ_;
-    WorldModel wm_;
     std::unique_ptr<pipeline::ISoilBackend> soilBackend_;
     std::unique_ptr<pipeline::IFrontEndBackend> frontEndBackend_;
     std::unique_ptr<pipeline::IDetectorBackend> detectorBackend_;
     std::unique_ptr<pipeline::ITrackerBackend> trackerBackend_;
     std::unique_ptr<pipeline::IBevBackend> bevBackend_;
     std::unique_ptr<spatial::ISpatialBackend> spatialBackend_;
-    std::unique_ptr<sota::LeWmLatentModel> wmSota_;
-    std::unique_ptr<sota::HJepaHierarchy> hjepa_;
+    std::unique_ptr<pipeline::IWorldModelBackend> worldModelBackend_;
 
     // Pre-allocated hot-path scratch buffers
     std::vector<TrackPriorGpu> trackPriorsScratch_;
