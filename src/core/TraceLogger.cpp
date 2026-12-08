@@ -144,6 +144,21 @@ private:
   bool needComma_ = false;
 };
 
+void writeStageModule(JsonWriter& jw, std::string_view key,
+                      const pipeline::StageModuleTelemetry& m,
+                      bool includeCpuMs) {
+  jw.beginObject(key);
+  jw.fieldBool("active", m.active);
+  jw.fieldStr("backend_id", m.backendId ? m.backendId : "none");
+  jw.fieldUInt("output_count", m.outputCount);
+  jw.fieldUInt("rejected_invalid_count", m.rejectedInvalidCount);
+  jw.fieldBool("fmea_fallback", m.fmeaFallback);
+  if (includeCpuMs) {
+    jw.fieldFloat("stage_cpu_ms", m.stageCpuMs);
+  }
+  jw.endObject();
+}
+
 } // namespace
 
 TraceLogger::~TraceLogger() {
@@ -353,6 +368,24 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
     jw.fieldFloat("rec_lat_m", perc.worldModelSota.recommendedLatM);
     jw.fieldFloat("rec_speed_scale", perc.worldModelSota.recommendedSpeedScale);
     jw.fieldDouble("stage_cpu_ms", perc.worldModelSota.stageCpuMs);
+    jw.endObject();
+  }
+
+  if (perc.pipelineModules.active || cmd.plannerBackend.active) {
+    const bool incCpu = !perc.gpuStageMs.empty();
+    jw.beginObject("pipeline_modules");
+    writeStageModule(jw, "soil", perc.pipelineModules.soil, incCpu);
+    writeStageModule(jw, "frontend", perc.pipelineModules.frontEnd, incCpu);
+    writeStageModule(jw, "detector", perc.pipelineModules.detector, incCpu);
+    writeStageModule(jw, "tracker", perc.pipelineModules.tracker, incCpu);
+    writeStageModule(jw, "bev", perc.pipelineModules.bev, incCpu);
+    writeStageModule(jw, "spatial", perc.pipelineModules.spatial, incCpu);
+    writeStageModule(jw, "world_model", perc.pipelineModules.worldModel, incCpu);
+    const pipeline::StageModuleTelemetry plTel{
+      cmd.plannerBackend.active, cmd.plannerBackend.backendId, 0u,
+      cmd.plannerBackend.trajectoryPoints, 0u,
+      cmd.plannerBackend.fmeaFallback, cmd.plannerBackend.stageCpuMs};
+    writeStageModule(jw, "planner", plTel, incCpu);
     jw.endObject();
   }
 

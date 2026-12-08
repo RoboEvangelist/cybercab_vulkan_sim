@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Math.hpp"
+#include "perception/pipeline/PipelineTelemetry.hpp"
 #include "perception/spatial/SpatialContract.hpp"
 #include "world/WorldTypes.hpp"
 #include <array>
@@ -201,6 +202,7 @@ struct PerceptionFrameOutput {
     GaussianFormer3DSummary gaussianFormer3D{};
     WorldModelSotaSummary worldModelSota{};
     spatial::SpatialBackendTelemetry spatialBackend{};
+    pipeline::PipelineModulesTelemetry pipelineModules{};
   std::vector<V15Gaussian3D> v15Gaussians;
   std::vector<uint8_t> v15RealityRgba;
 

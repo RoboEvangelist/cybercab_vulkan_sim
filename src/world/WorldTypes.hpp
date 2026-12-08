@@ -126,6 +126,14 @@ struct ManualInput {
     bool right = false;
 };
 
+struct PlannerStageTelemetry {
+  bool active = false;
+  const char* backendId = "none";
+  uint32_t trajectoryPoints = 0u;
+  bool fmeaFallback = false;
+  float stageCpuMs = 0.0f;
+};
+
 struct PlannerCommand {
     float targetSpeed = 10.5f;
     float rssSafeDist = 8.5f;
@@ -139,6 +147,7 @@ struct PlannerCommand {
     std::vector<Vec3> optimalTrajectory;
     std::vector<Vec3> rssCarpetPoints;
     float rssCarpetHalfWidth = 1.08f;
+  PlannerStageTelemetry plannerBackend{};
 };
 
 struct ContactEvent {
