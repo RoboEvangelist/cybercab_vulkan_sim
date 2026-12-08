@@ -1,4 +1,5 @@
 #include "perception/v15/RoadGaussianSoA.hpp"
+#include "perception/spatial/SpatialObstacleView.hpp"
 #include "perception/v15/GaussianWorldModel.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@ constexpr float kDynamicFlagThresh = 0.5f;
 constexpr float kMinRoadGaussianOpacity = 0.05f;
 constexpr float kMinRoadGaussianScaleYM = 0.10f;
 constexpr float kMaxRoadGaussianCenterYM = 2.40f;
+constexpr float kMinStaticSoaAxisM = 0.62f;
 constexpr float kMinGaussianAxisM = 0.15f;
 constexpr float kMahalanobisSqCutoff = 18.0f;
 constexpr float kMahalanobisSqIsoGuard = 18.01f;
@@ -30,6 +32,14 @@ bool isRoadBlockingSemantic(float semF) {
   return semF >= 0.5f && semF < 2.5f;
 }
 
+bool isDynamicRoadPrimitive(const V15Gaussian3D& g) {
+  return isRoadBlockingSemantic(g.scaleSem.w) &&
+         g.meanOpacity.w >= kMinRoadGaussianOpacity &&
+         g.scaleSem.y > kMinRoadGaussianScaleYM &&
+         g.meanOpacity.y <= kMaxRoadGaussianCenterYM &&
+         isFiniteGaussianFields(g);
+}
+
 } // namespace
 
 void RoadGaussianSoA::clear() {
@@ -40,19 +50,44 @@ void RoadGaussianSoA::clear() {
 
 void RoadGaussianSoA::packRoadBlocking(
     const std::vector<V15Gaussian3D>& gaussians) {
+  packFiltered(gaussians, [&](const V15Gaussian3D& g, bool& outIsDyn,
+                              bool& outStaticPad) {
+    if (!isDynamicRoadPrimitive(g)) return false;
+    outIsDyn = (g.velYaw.w > kDynamicFlagThresh);
+    outStaticPad = false;
+    return true;
+  });
+}
+
+void RoadGaussianSoA::packRoadBlockingWithOnRoadStatic(
+    const WorldEngine& world, const std::vector<V15Gaussian3D>& gaussians) {
+  packFiltered(gaussians, [&](const V15Gaussian3D& g, bool& outIsDyn,
+                              bool& outStaticPad) {
+    if (isDynamicRoadPrimitive(g)) {
+      outIsDyn = (g.velYaw.w > kDynamicFlagThresh);
+      outStaticPad = false;
+      return true;
+    }
+    if (spatial::isOnRoadBlockingStaticGaussian(world, g)) {
+      outIsDyn = false;
+      outStaticPad = true;
+      return true;
+    }
+    return false;
+  });
+}
+
+template <typename FilterFn>
+void RoadGaussianSoA::packFiltered(const std::vector<V15Gaussian3D>& gaussians,
+                                   FilterFn&& filter) {
   count_ = 0u;
   overflow_ = false;
   fallbackSrc_ = &gaussians;
 
   for (const auto& g : gaussians) {
-    if (!isRoadBlockingSemantic(g.scaleSem.w) ||
-        !(g.meanOpacity.w >= kMinRoadGaussianOpacity) ||
-        !(g.scaleSem.y > kMinRoadGaussianScaleYM) ||
-        !(g.meanOpacity.y <= kMaxRoadGaussianCenterYM) ||
-        !isFiniteGaussianFields(g)) {
-      continue;
-    }
-
+    bool isDyn = false;
+    bool staticPad = false;
+    if (!filter(g, isDyn, staticPad)) continue;
     if (count_ >= kMaxGaussians) {
       overflow_ = true;
       return;
@@ -63,11 +98,10 @@ void RoadGaussianSoA::packRoadBlocking(
     my_[idx] = g.meanOpacity.y;
     mz_[idx] = g.meanOpacity.z;
     alpha_[idx] = g.meanOpacity.w;
-    sx_[idx] = g.scaleSem.x;
+    sx_[idx] = staticPad ? std::max(kMinStaticSoaAxisM, g.scaleSem.x) : g.scaleSem.x;
     const float sy = std::max(kMinGaussianAxisM, g.scaleSem.y);
     invSySq_[idx] = 1.0f / (sy * sy);
-    sz_[idx] = g.scaleSem.z;
-    const bool isDyn = (g.velYaw.w > kDynamicFlagThresh);
+    sz_[idx] = staticPad ? std::max(kMinStaticSoaAxisM, g.scaleSem.z) : g.scaleSem.z;
     dynFlag_[idx] = isDyn ? 1.0f : 0.0f;
     vx_[idx] = isDyn ? g.velYaw.x : 0.0f;
     vz_[idx] = isDyn ? g.velYaw.y : 0.0f;

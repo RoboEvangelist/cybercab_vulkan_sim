@@ -9,6 +9,10 @@
 #include <cstdint>
 #include <vector>
 
+namespace cybercab {
+class WorldEngine;
+}  // namespace cybercab
+
 namespace cybercab::v15 {
 
 class RoadGaussianSoA {
@@ -17,6 +21,9 @@ public:
 
   void clear();
   void packRoadBlocking(const std::vector<V15Gaussian3D>& gaussians);
+  void packRoadBlockingWithOnRoadStatic(
+    const WorldEngine& world,
+    const std::vector<V15Gaussian3D>& gaussians);
 
   float queryOccupancyProb(const Vec3& worldPt, float horizonSec = 0.0f) const;
 
@@ -25,6 +32,10 @@ public:
   bool overflowed() const { return overflow_; }
 
 private:
+  template <typename FilterFn>
+  void packFiltered(const std::vector<V15Gaussian3D>& gaussians,
+                    FilterFn&& filter);
+
   alignas(32) std::array<float, kMaxGaussians> mx_{};
   alignas(32) std::array<float, kMaxGaussians> my_{};
   alignas(32) std::array<float, kMaxGaussians> mz_{};

@@ -1,6 +1,6 @@
 #include "perception/sota/LeWmSceneEncoder.hpp"
+#include "perception/spatial/SpatialObstacleView.hpp"
 #include "planning/SafetyCommon.hpp"
-#include "planning/v15/StaticVoxelGuard.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -89,24 +89,19 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
       }
     }
   }
-  for (const auto& v : perc.activeVoxels) {
-    if (v.wy > 2.2f || v.confidence <= 0.45f || v.sem == SemanticClass::SignalSign ||
-        v.sem == SemanticClass::Overhang || v.sem == SemanticClass::Curb ||
-        v.sem == SemanticClass::OccShadow) continue;
-    if (v.sem == SemanticClass::Static && v.wy < v15::kStaticVoxMinYM) continue;
-    const float wx = safeVal(v.wx, ex, faultMaskOut);
-    const float wz = safeVal(v.wz, ez, faultMaskOut);
-    const float sV = sE * (wx - ex) + cE * (wz - ez) - bumperFwd;
-    const float lV = cE * (wx - ex) - sE * (wz - ez);
-    if (sV <= 0.5f || sV >= std::min(24.0f, sameStaticGap) || std::abs(lV) >= 1.35f) {
-      continue;
-    }
-    if (v.sem == SemanticClass::Static &&
-        std::abs(v15::voxelRoadLateralM(world, v)) > v15::kStaticVoxMaxRoadLatM) {
-      continue;
-    }
-    sameStaticGap = sV;
-  }
+  spatial::forEachRoadObstacle(
+    world, perc, 0.45f, 2.2f, 1u,
+    [&](const spatial::RoadObstacleSample& obs) {
+      const float wx = safeVal(obs.wx, ex, faultMaskOut);
+      const float wz = safeVal(obs.wz, ez, faultMaskOut);
+      const float rawS = sE * (wx - ex) + cE * (wz - ez) - bumperFwd;
+      const float lV = cE * (wx - ex) - sE * (wz - ez);
+      const float netS = std::max(0.51f, rawS - obs.radiusPadM * 2.0f);
+      if (rawS > 0.5f && netS < std::min(24.0f, sameStaticGap) &&
+          std::abs(lV) < 1.35f + obs.radiusPadM) {
+        sameStaticGap = netS;
+      }
+    });
 
   float sigRisk = 0.0f;
   const float frontBumperX = ex + sE * bumperFwd;
@@ -144,8 +139,10 @@ bool encodeSceneLatent16(const SimConfig& cfg, const WorldEngine& world,
   raw[12] = clampf(vruThreat, 0.0f, 1.5f);
   raw[13] = clampf(sigRisk, 0.0f, 1.0f);
   raw[14] = clampf(rawSig + static_cast<float>(soiledFwd) * 0.25f, 0.0f, 1.5f);
-  raw[15] = clampf(static_cast<float>(perc.tracks.size()) * 0.10f +
-                   (perc.gaussianFormer3D.active ? perc.gaussianFormer3D.meanOpacity : 0.20f),
+  const float spatialOp = perc.spatialBackend.producesGaussians
+    ? perc.spatialBackend.meanOpacity
+    : (perc.gaussianFormer3D.active ? perc.gaussianFormer3D.meanOpacity : 0.20f);
+  raw[15] = clampf(static_cast<float>(perc.tracks.size()) * 0.10f + spatialOp,
                    0.0f, 1.5f);
   if (rawFeaturesOut) *rawFeaturesOut = raw;
 
