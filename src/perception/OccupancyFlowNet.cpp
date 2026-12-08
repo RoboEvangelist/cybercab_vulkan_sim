@@ -246,7 +246,7 @@ void OccupancyFlowNet::readbackVoxels(const SimConfig& cfg, const EgoState& ego,
 
                 const int semInt = static_cast<int>(std::round(statePtr[idx].x));
                 const SemanticClass sem = static_cast<SemanticClass>(semInt);
-                const float wy = cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * cfg.occStepZ;
+                const float wy = ego.pos.y + cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * cfg.occStepZ;
 
                 const ActiveVoxel v{
                     egoX, egoY, wy, wx, wz, sem, conf,

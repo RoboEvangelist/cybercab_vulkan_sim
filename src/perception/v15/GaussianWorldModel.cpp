@@ -31,6 +31,17 @@ bool isValidSplatGaussian(const Gaussian3DGpu& g) {
            g.scaleSem.x > 1e-4f && g.scaleSem.y > 1e-4f && g.scaleSem.z > 1e-4f;
 }
 
+bool nearConfirmedVehicleTrackXZ(const std::vector<Track3D>& tracks,
+                                 float wx, float wz, float radiusM) {
+  for (const auto& tr : tracks) {
+    if (isConfirmedVehicleTrack(tr) &&
+        std::hypot(wx - tr.worldPos.x, wz - tr.worldPos.z) <= radiusM) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 GaussianWorldModel::~GaussianWorldModel() { destroy(); }
@@ -275,6 +286,8 @@ void GaussianWorldModel::updateFromPerception(
   for (const auto& tr : out.tracks) {
     if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
     if (tr.state == TrackState::Removed ||
+        (tr.state == TrackState::Lost && tr.timeSinceUpdateSec > 0.65f &&
+         tr.posSigmaM > 1.50f) ||
         isUnconfirmedOffRoadVehicleTrack(isoFromW, tr)) {
       continue;
     }
@@ -303,11 +316,22 @@ void GaussianWorldModel::updateFromPerception(
   signFilter.build(seeds);
   GroundedStaticColumnFilter groundCols;
   groundCols.build(cfg, nx, ny, seeds);
+  TrackedVehicleRayFilter vehRayFilter;
+  vehRayFilter.build(ego, out.tracks);
   for (const auto& v : seeds) {
     if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
     if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) continue;
+    bool isRaySmear = false;
+    if (structureSeeds != nullptr && v.sem == SemanticClass::Static) {
+      ActiveVoxel asVeh = v;
+      asVeh.sem = SemanticClass::Vehicle;
+      isRaySmear = vehRayFilter.isVehicleRaySmear(asVeh);
+    }
     if (signFilter.isRadialSignBleed(v) ||
         groundCols.isDetachedHighStatic(cfg, nx, ny, v) ||
+        isRaySmear ||
+        (structureSeeds != nullptr && v.sem == SemanticClass::Static &&
+         nearConfirmedVehicleTrackXZ(out.tracks, v.wx, v.wz, 4.5f)) ||
         !shouldSeedVoxelForGaussian(v, 0.50f)) {
       continue;
     }
@@ -352,6 +376,10 @@ void GaussianWorldModel::updateFromPerception(
       const SemanticClass sem =
         (static_cast<int>(std::lround(c.featConf.z)) == static_cast<int>(SemanticClass::SignalSign))
         ? SemanticClass::SignalSign : SemanticClass::Static;
+      if (sem == SemanticClass::Static &&
+          nearConfirmedVehicleTrackXZ(out.tracks, wp.x, wp.z, 4.5f)) {
+        continue;
+      }
       const Vec3 col = sota::semanticDefaultColor(sem);
       gaussians_.push_back({
         {wp.x, 0.5f * h, wp.z, clampf(0.45f + 0.5f * c.featConf.w, 0.0f, 0.96f)},

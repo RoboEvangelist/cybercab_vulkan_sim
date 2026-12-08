@@ -107,18 +107,16 @@ void BevPillarSeedExtractor::extract(const SimConfig& cfg,
       const float wz = ego.pos.z + egoX * cosEgo - egoY * sinEgo;
       const float sigma = std::sqrt(std::max(0.0f, meta.y));
 
-      const float zGround = std::max({zResp.x, zResp.y, zResp.z});
-      const float seedY = (zResp.x >= zResp.y && zResp.x >= zResp.z)
-        ? 0.55f : ((zResp.y >= zResp.z) ? 1.05f : 1.65f);
-      const bool isVehDom = (f1.x >= f1.y && f1.x >= fSig);
+      const float zGround = std::max(zResp.x, zResp.y * 0.90f);
+      const float seedY = (zResp.x >= zResp.y) ? 0.55f : 1.05f;
       const bool isElevSign =
         (fSig > f1.x && fSig >= f1.y &&
          (f2.w > 0.08f || std::max(zResp.z, zResp.w) > 0.15f));
-      const float groundGate = isVehDom
-        ? smoothstepf(0.04f, 0.20f, zResp.x)
-        : (isSigPillar ? smoothstepf(0.02f, 0.10f, zResp.x) : 1.0f);
+      const float groundGate = isElevSign
+        ? smoothstepf(0.03f, 0.12f, zResp.x)
+        : smoothstepf(0.04f, 0.18f, zResp.x);
       const float zForGround =
-        isElevSign ? std::max(zGround, zResp.w) : zGround;
+        isElevSign ? std::max({zGround, zResp.z, zResp.w}) : zGround;
       const float occGround = clampf(
         (zForGround * 1.25f + baseTerm) * gain * groundGate, 0.0f, 1.0f);
       const bool sigCol = (fSig > f1.x && fSig >= f1.y && f2.w > 0.12f);
@@ -132,32 +130,35 @@ void BevPillarSeedExtractor::extract(const SimConfig& cfg,
           (f1.x > 0.22f && zResp.y > 0.20f);
         if (f1.y > f1.x * 1.08f + 0.02f && f1.y > fSig && !tallVeh) {
           if (!nearTrack) {
-            outSeeds.push_back({egoX, egoY, 0.90f, wx, wz,
+            outSeeds.push_back({egoX, egoY, ego.pos.y + 0.90f, wx, wz,
                                 SemanticClass::Pedestrian, conf, 0.0f, 0.0f, sigma});
           }
         } else if (isElevSign) {
-          outSeeds.push_back({egoX, egoY, kSignSeedYM, wx, wz,
-                              SemanticClass::SignalSign, conf, 0.0f, 0.0f, sigma});
+          if (std::abs(egoY) < 4.2f || zResp.x > 0.08f) {
+            outSeeds.push_back({egoX, egoY, ego.pos.y + kSignSeedYM, wx, wz,
+                                SemanticClass::SignalSign, conf, 0.0f, 0.0f, sigma});
+          }
         } else if (f1.x > 0.25f) {
-          const bool onRoadObs = (std::abs(egoY) < 4.2f && zResp.x > 0.12f);
-          const bool multiCamWall =
-            (meta.z >= 1.8f && zResp.x > 0.16f && zResp.y > 0.16f && zResp.z > 0.16f);
-          if (!nearTrack && (onRoadObs || multiCamWall)) {
-            outSeeds.push_back({egoX, egoY, seedY, wx, wz,
+          if (!nearTrack && egoX > 0.0f && std::abs(egoY) < 4.2f && zResp.x > 0.12f) {
+            outSeeds.push_back({egoX, egoY, ego.pos.y + seedY, wx, wz,
                                 SemanticClass::Static, conf, 0.0f, 0.0f, sigma});
           }
         } else {
-          outSeeds.push_back({egoX, egoY, seedY, wx, wz,
-                              SemanticClass::Static, conf, 0.0f, 0.0f, sigma});
+          const bool offRoad = (egoX < 0.0f || std::abs(egoY) >= 4.2f);
+          if (!offRoad || (!nearTrack && zResp.x > 0.14f && conf >= 0.60f)) {
+            outSeeds.push_back({egoX, egoY, ego.pos.y + seedY, wx, wz,
+                                SemanticClass::Static, conf, 0.0f, 0.0f, sigma});
+          }
         }
       }
 
       const float zHi = zResp.w * 0.70f;
       const float gateHi = isSigPillar ? smoothstepf(0.02f, 0.10f, zResp.x) : 1.0f;
       const float occHi = clampf((zHi * 1.25f + baseTerm) * gain * gateHi, 0.0f, 1.0f);
-      if (occHi > std::max(cfg.occThreshold, 0.46f) && zHi > 0.15f &&
+      if (egoX > 0.0f && std::abs(egoY) < 4.8f &&
+          occHi > std::max(cfg.occThreshold, 0.46f) && zHi > 0.15f &&
           zResp.w > zResp.x * 1.4f && f1.x < 0.25f) {
-        outSeeds.push_back({egoX, egoY, kOverhangSeedYM, wx, wz,
+        outSeeds.push_back({egoX, egoY, ego.pos.y + kOverhangSeedYM, wx, wz,
                             SemanticClass::Overhang,
                             clampf(occHi * 1.15f, 0.35f, 0.95f), 0.0f, 0.0f, sigma});
       }
