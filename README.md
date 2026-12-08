@@ -14,10 +14,12 @@ A modular, zero-hot-path-allocation **C++ + Vulkan** simulation of the **Tesla C
     5. **Persistent SE(3) Static Spatial Memory:** Ego-warped `60x40` static map with dynamic occlusion masking, selective refresh skipping, physical camera-housing stereo grouping, and range-weighted RGB/vertical-edge consensus (`v15_static_memory.comp`).
     6. **3D/4D Gaussian World Model & Open-Set Protection:** GaussianFormer-2 occupancy, 4D rollout, Zwicker/Kerbl EWA `320x180` splatting (`v15_gaussian_splat.comp`), SIMD-friendly [`RoadGaussianSoA`](src/perception/v15/RoadGaussianSoA.hpp) occupancy cache, zero-alloc empty-space spatial filters ([`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp)), and `v15` raised-cargo + grounded on-road static voxel protection ([`StaticVoxelGuard.hpp`](src/planning/v15/StaticVoxelGuard.hpp)).
     7. **Autoregressive Middle-of-Lane Planner (`AutoregressivePolicy` + `AutoregSafety`):** Sequential `(x, y, v, kappa)` lane-center rollout (`+/-1.95 m`), bounded truck shy-away, `YIELDING_SIREN`, and `Autoshift D/R`.
-- **Stage 1 Spatial Representation Switch (`simulation.spatial_rep_mode` or `--spatial-rep legacy|gaussianformer3d`):**
-  - **`legacy` (default):** Existing BEVFormer/OccupancyFlowNet voxel path (`v14`) and GPU `GaussianWorldModel::updateFromPerception` (`v15`).
-  - **`gaussianformer3d` (opt-in, ICRA 2026 / arXiv:2505.10685):** Replaces Stage-1 spatial construction with [`GaussianFormer3DPipeline`](src/perception/sota/GaussianFormer3DPipeline.hpp) (`VoxelToGaussianInit` with [`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp) sign-bleed, vehicle-ray & grounded-column filtering -> `DeformableAttention3D` -> `GaussianToVoxelSplatter`), with YAML voxel/volume tuning (`occupancy_flow.step_x/y/z` + `gaussianformer3d.splat_voxel_step_x/y/z`, `voxel_scale_x/y/z`, `splat_sigma_cutoff_sq`, `max_gaussians`, `min_voxel_occ_prob`).
-  - **A/B Summary ([report](docs/v15/stage1_gaussianformer3d_ab_report.md)):** Improves dynamic voxel precision (`0.881 -> 0.919`, `0.945` at `0.5m` splat step), Gaussian GT occupancy (`0.301 -> 0.459`, `0.512` hit), open-set `BARRIER` efficiency (`707 -> 323` voxels, `0.29 -> 1.02 m` clearance), and `v15` nominal/hardbrake/glare smoothness at `0.34-0.54 ms` CPU stage time (`11.62-19.40 ms` mean wall time under `RelWithDebInfo`) and `0` steady-state heap allocs.
+- **Stage 1 Spatial Representation Switch (`simulation.spatial_rep_mode` or `--spatial-rep auto|gaussians|legacy|gaussianformer3d`):**
+  - **`auto` (default):** Version-aware default — keeps **Voxels (`voxel_occ_flow_v14`)** as the default for `v14`, and switches `v15` to **Pure Gaussians (`gaussianformer2_v15`)** seeded directly from `HOST_CACHED` BEV pillars ([`BevPillarSeedExtractor`](src/perception/spatial/BevPillarSeedExtractor.hpp)), skipping `6_occ_flow` GPU dispatch and `1,200 KiB` dense voxel SSBOs (`-18.1%` GPU stage time, `-20.1%` wall time, `+0.239` dynamic spatial precision; see [metrics scorecard](docs/SPATIAL_METRICS_SCORECARD.md)).
+  - **`gaussians`:** Forces Pure Gaussian mode (no dense voxel SSBOs) on either `v14` or `v15`.
+  - **`legacy`:** Forces legacy GPU voxel (`v14`) or hybrid GPU voxel + `GaussianWorldModel` (`v15`) execution.
+  - **`gaussianformer3d` (opt-in, ICRA 2026 / arXiv:2505.10685):** Runs [`GaussianFormer3DPipeline`](src/perception/sota/GaussianFormer3DPipeline.hpp) (`VoxelToGaussianInit` with [`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp) sign-bleed, vehicle-ray & grounded-column filtering -> `DeformableAttention3D` -> `GaussianToVoxelSplatter`), with YAML voxel/volume tuning (`occupancy_flow.step_x/y/z` + `gaussianformer3d.*`).
+  - **Pluggable Spatial Architecture ([`src/perception/spatial/`](src/perception/spatial/ISpatialBackend.hpp)):** Polymorphic `ISpatialBackend` + CRTP `SpatialBackendBase<Derived>` + Open/Closed [`SpatialBackendFactory`](src/perception/spatial/SpatialBackendFactory.hpp) + unified [`SpatialObstacleView`](src/perception/spatial/SpatialObstacleView.hpp) + 4-pillar [`SpatialMetricsTracker`](src/perception/spatial/SpatialMetricsTracker.hpp), allowing future drop-in backends (e.g., `v16` GaussianFormer-3) without altering planners, world models, viewer, or trace logger.
 - **Stage 2/3 World Model & Hierarchical JEPA Switch (`simulation.world_model_mode` or `--world-model legacy|lewm|hjepa`):**
   - **`legacy` (default):** Existing Stage-2 world model and planners.
   - **`lewm` (opt-in, [arXiv:2603.19312](https://arxiv.org/abs/2603.19312)):** SIGReg-regularized `16D` latent encoder ([`LeWmSceneEncoder`](src/perception/sota/LeWmSceneEncoder.hpp)) and action-conditioned rollout engine ([`LeWmLatentModel`](src/perception/sota/LeWmLatentModel.hpp)) with binary weight loading (`--world-model-weights`) and full FMEA fallback.
@@ -39,11 +41,11 @@ cybercab_vulkan_sim/
 │   ├── config/                     # YAML config loaders (SimConfig, V15PolicyConfig)
 │   ├── world/                      # Road splines, SAT/IDM/Helbing physics, unknown obstacles, CybercabMesh
 │   ├── sensors/                    # 8-camera Vulkan renderer, HDR/RCCB & Brown-Conrady ISP (CameraRigRenderer)
-│   ├── perception/                 # v14 stages, ByteTrack, ConfidenceCalibrator, GaussianSpatialFilter, v15/, sota/
+│   ├── perception/                 # v14 stages, ByteTrack, ConfidenceCalibrator, GaussianSpatialFilter, spatial/, v15/, sota/
 │   ├── planning/                   # v14 quintic RSS planner, SafetyCommon, RssCorridor, v15/, sota/
 │   ├── app/                        # Interactive SDL2 + Vulkan HUD viewer, GaussianOverlayMesh & bitmap font
 │   └── main.cpp                    # Interactive / headless CLI entry point
-└── tests/                          # 242 GoogleTest tests (v14/v15/Stage-1/Stage-2-3/FMEA/perf/Gaussian-placement)
+└── tests/                          # 250 GoogleTest tests (v14/v15/spatial-abstraction/metrics/Stage-1/Stage-2-3/FMEA)
 ```
 
 ## Dependencies (Ubuntu / Debian)
@@ -81,7 +83,7 @@ ctest --test-dir build --output-on-failure
 Options:
 - `--config <path.yaml>` (defaults to `config/cybercab_sim.yaml`; loads `config/v15_policy.yaml`)
 - `--pipeline v14|v15` (overrides `simulation.pipeline_version`)
-- `--spatial-rep legacy|gaussianformer3d` (overrides `simulation.spatial_rep_mode`)
+- `--spatial-rep auto|gaussians|legacy|gaussianformer3d` (`auto` default: `v14` -> Voxels, `v15` -> Pure Gaussians)
 - `--world-model legacy|lewm|hjepa` (overrides `simulation.world_model_mode`)
 - `--world-model-weights <path.bin>` (optional binary weights for `lewm`/`hjepa`; defaults to analytical)
 - `--lighting day|night_glare` (selects daytime or HDR night-glare rendering)
