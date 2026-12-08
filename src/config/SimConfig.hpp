@@ -152,12 +152,47 @@ struct SimConfig {
   static void registerCustomSpatialRepMode(const std::string& mode);
   static void unregisterCustomSpatialRepMode(const std::string& mode);
   static bool isCustomSpatialRepMode(const std::string& mode);
-  // Stage-2/3 World Model selector: "legacy" | "lewm" | "hjepa"
+  // Stage-2/3 World Model selector: "legacy" | "lewm" | "hjepa" | custom
   std::string worldModelMode = "legacy";
+  std::string soilMode = "auto";
+  std::string frontEndMode = "auto";
+  std::string detectorMode = "auto";
+  std::string trackerMode = "auto";
+  std::string bevMode = "auto";
+  std::string plannerMode = "auto";
   bool isLeWorldModel() const { return worldModelMode == "lewm"; }
   bool isHJepa() const { return worldModelMode == "hjepa"; }
-  bool usesSotaWorldModel() const { return isLeWorldModel() || isHJepa(); }
+  bool usesSotaWorldModel() const {
+    return isLeWorldModel() || isHJepa() || isCustomWorldModelMode(worldModelMode);
+  }
+  static bool isValidSoilMode(const std::string& mode);
+  static bool isValidFrontEndMode(const std::string& mode);
+  static bool isValidDetectorMode(const std::string& mode);
+  static bool isValidTrackerMode(const std::string& mode);
+  static bool isValidBevMode(const std::string& mode);
   static bool isValidWorldModelMode(const std::string& mode);
+  static bool isValidPlannerMode(const std::string& mode);
+  static void registerCustomSoilMode(const std::string& m);
+  static void unregisterCustomSoilMode(const std::string& m);
+  static bool isCustomSoilMode(const std::string& m);
+  static void registerCustomFrontEndMode(const std::string& m);
+  static void unregisterCustomFrontEndMode(const std::string& m);
+  static bool isCustomFrontEndMode(const std::string& m);
+  static void registerCustomDetectorMode(const std::string& m);
+  static void unregisterCustomDetectorMode(const std::string& m);
+  static bool isCustomDetectorMode(const std::string& m);
+  static void registerCustomTrackerMode(const std::string& m);
+  static void unregisterCustomTrackerMode(const std::string& m);
+  static bool isCustomTrackerMode(const std::string& m);
+  static void registerCustomBevMode(const std::string& m);
+  static void unregisterCustomBevMode(const std::string& m);
+  static bool isCustomBevMode(const std::string& m);
+  static void registerCustomWorldModelMode(const std::string& m);
+  static void unregisterCustomWorldModelMode(const std::string& m);
+  static bool isCustomWorldModelMode(const std::string& m);
+  static void registerCustomPlannerMode(const std::string& m);
+  static void unregisterCustomPlannerMode(const std::string& m);
+  static bool isCustomPlannerMode(const std::string& m);
   Vec3 cameraKnockRpyDeg{0.0f, 0.0f, 0.0f};
     std::string v15PolicyPath = "config/v15_policy.yaml";
     V15PolicyConfig v15Policy{};

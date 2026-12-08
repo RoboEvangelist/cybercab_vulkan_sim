@@ -1,25 +1,24 @@
 #include "config/SimConfig.hpp"
+#include "core/BackendRegistry.hpp"
 
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <mutex>
 #include <stdexcept>
-#include <unordered_set>
 
 namespace cybercab {
 
 namespace {
 
-std::mutex& customSpatialModesMutex() {
-  static std::mutex m;
-  return m;
-}
+enum StageSlot {
+  kSlotSoil = 0, kSlotFrontEnd, kSlotDetector, kSlotTracker,
+  kSlotBev, kSlotSpatial, kSlotWorldModel, kSlotPlanner, kNumStageSlots
+};
 
-std::unordered_set<std::string>& customSpatialModes() {
-  static std::unordered_set<std::string> s;
-  return s;
+CustomModeSet& stageModeSet(StageSlot slot) {
+  static CustomModeSet sets[kNumStageSlots];
+  return sets[slot];
 }
 
 template <typename T>
@@ -48,29 +47,54 @@ bool SimConfig::isValidResMode(const std::string& mode) {
          mode == "cybercab_binned" || mode == "cybercab";
 }
 
+#define CYBERCAB_DEFINE_CUSTOM_MODE_API(Suffix, Slot) \
+  void SimConfig::registerCustom##Suffix##Mode(const std::string& m) { \
+    stageModeSet(Slot).registerMode(m); \
+  } \
+  void SimConfig::unregisterCustom##Suffix##Mode(const std::string& m) { \
+    stageModeSet(Slot).unregisterMode(m); \
+  } \
+  bool SimConfig::isCustom##Suffix##Mode(const std::string& m) { \
+    return stageModeSet(Slot).contains(m); \
+  }
+
+CYBERCAB_DEFINE_CUSTOM_MODE_API(Soil, kSlotSoil)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(FrontEnd, kSlotFrontEnd)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(Detector, kSlotDetector)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(Tracker, kSlotTracker)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(Bev, kSlotBev)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(SpatialRep, kSlotSpatial)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(WorldModel, kSlotWorldModel)
+CYBERCAB_DEFINE_CUSTOM_MODE_API(Planner, kSlotPlanner)
+#undef CYBERCAB_DEFINE_CUSTOM_MODE_API
+
+bool SimConfig::isValidSoilMode(const std::string& mode) {
+  return mode == "auto" || mode == "gpu_soil" || isCustomSoilMode(mode);
+}
+bool SimConfig::isValidFrontEndMode(const std::string& mode) {
+  return mode == "auto" || mode == "none" || mode == "v15_photon_plucker" ||
+         isCustomFrontEndMode(mode);
+}
+bool SimConfig::isValidDetectorMode(const std::string& mode) {
+  return mode == "auto" || mode == "rtdetr" || isCustomDetectorMode(mode);
+}
+bool SimConfig::isValidTrackerMode(const std::string& mode) {
+  return mode == "auto" || mode == "bytetrack" || isCustomTrackerMode(mode);
+}
+bool SimConfig::isValidBevMode(const std::string& mode) {
+  return mode == "auto" || mode == "bevformer" || isCustomBevMode(mode);
+}
 bool SimConfig::isValidSpatialRepMode(const std::string& mode) {
   return mode == "auto" || mode == "gaussians" || mode == "legacy" ||
          mode == "gaussianformer3d" || isCustomSpatialRepMode(mode);
 }
-
-void SimConfig::registerCustomSpatialRepMode(const std::string& mode) {
-  if (mode.empty()) return;
-  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
-  customSpatialModes().insert(mode);
-}
-
-void SimConfig::unregisterCustomSpatialRepMode(const std::string& mode) {
-  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
-  customSpatialModes().erase(mode);
-}
-
-bool SimConfig::isCustomSpatialRepMode(const std::string& mode) {
-  std::lock_guard<std::mutex> lock(customSpatialModesMutex());
-  return customSpatialModes().count(mode) != 0u;
-}
-
 bool SimConfig::isValidWorldModelMode(const std::string& mode) {
-  return cybercab::isValidWorldModelMode(mode);
+  return mode == "auto" || cybercab::isValidWorldModelMode(mode) ||
+         isCustomWorldModelMode(mode);
+}
+bool SimConfig::isValidPlannerMode(const std::string& mode) {
+  return mode == "auto" || mode == "quintic_rss" || mode == "autoreg" ||
+         isCustomPlannerMode(mode);
 }
 
 std::array<CamResPreset, 4> SimConfig::resolutionPresets() const {
@@ -158,6 +182,12 @@ SimConfig SimConfig::loadFromYaml(const std::string& path) {
     cfg.lightingMode = readOr(sim, "lighting_mode", cfg.lightingMode);
     cfg.spatialRepMode = readOr(sim, "spatial_rep_mode", cfg.spatialRepMode);
     cfg.worldModelMode = readOr(sim, "world_model_mode", cfg.worldModelMode);
+    cfg.soilMode = readOr(sim, "soil_mode", cfg.soilMode);
+    cfg.frontEndMode = readOr(sim, "frontend_mode", cfg.frontEndMode);
+    cfg.detectorMode = readOr(sim, "detector_mode", cfg.detectorMode);
+    cfg.trackerMode = readOr(sim, "tracker_mode", cfg.trackerMode);
+    cfg.bevMode = readOr(sim, "bev_mode", cfg.bevMode);
+    cfg.plannerMode = readOr(sim, "planner_mode", cfg.plannerMode);
     cfg.wmSota.weightsPath =
       readOr<std::string>(sim, "world_model_weights", cfg.wmSota.weightsPath);
     cfg.cameraKnockRpyDeg =
@@ -367,9 +397,20 @@ SimConfig SimConfig::loadFromYaml(const std::string& path) {
   }
   if (!SimConfig::isValidWorldModelMode(cfg.worldModelMode)) {
     throw std::runtime_error(
-      "simulation.world_model_mode must be \"legacy\", \"lewm\", or \"hjepa\", got \"" +
+      "simulation.world_model_mode must be \"auto\", \"legacy\", \"lewm\", or \"hjepa\", got \"" +
       cfg.worldModelMode + "\"");
   }
+  auto checkStageMode = [](const char* k, bool ok, const std::string& v) {
+    if (!ok) {
+      throw std::runtime_error(std::string("simulation.") + k + " invalid: \"" + v + "\"");
+    }
+  };
+  checkStageMode("soil_mode", SimConfig::isValidSoilMode(cfg.soilMode), cfg.soilMode);
+  checkStageMode("frontend_mode", SimConfig::isValidFrontEndMode(cfg.frontEndMode), cfg.frontEndMode);
+  checkStageMode("detector_mode", SimConfig::isValidDetectorMode(cfg.detectorMode), cfg.detectorMode);
+  checkStageMode("tracker_mode", SimConfig::isValidTrackerMode(cfg.trackerMode), cfg.trackerMode);
+  checkStageMode("bev_mode", SimConfig::isValidBevMode(cfg.bevMode), cfg.bevMode);
+  checkStageMode("planner_mode", SimConfig::isValidPlannerMode(cfg.plannerMode), cfg.plannerMode);
   if (!validateWorldModelSotaParams(cfg.wmSota)) {
     throw std::runtime_error("Invalid numeric bounds in perception.lewm_hjepa");
   }

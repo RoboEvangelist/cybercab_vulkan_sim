@@ -21,7 +21,13 @@ simulation:
   pipeline_version: "v14"        # "v14" (RT-DETR/BEVFormer/voxels) | "v15" (photon-count/Plücker/Gaussian world)
   lighting_mode: "day"           # "day" | "night_glare"
   spatial_rep_mode: "auto"       # "auto" (v14=voxels, v15=gaussians) | "gaussians" | "legacy" | "gaussianformer3d"
-  world_model_mode: "legacy"     # "legacy" | "lewm" | "hjepa" (Stage 2/3 LeWorldModel / H-JEPA planner)
+  world_model_mode: "legacy"     # "auto" | "legacy" | "lewm" | "hjepa" (Stage 2/3 LeWorldModel / H-JEPA planner)
+  soil_mode: "auto"              # "auto" | "gpu_soil" | <custom>
+  frontend_mode: "auto"          # "auto" | "none" | "v15_photon_plucker" | <custom>
+  detector_mode: "auto"          # "auto" | "rtdetr" | <custom>
+  tracker_mode: "auto"           # "auto" | "bytetrack" | <custom>
+  bev_mode: "auto"               # "auto" | "bevformer" | <custom>
+  planner_mode: "auto"           # "auto" | "quintic_rss" | "autoreg" | <custom>
 
 perception:
   # Feature & Transformer dimensions (pure Vulkan compute shaders)

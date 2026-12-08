@@ -17,7 +17,8 @@ inline float candidateGuidanceCost(const SimConfig& cfg,
                                    int curLaneIdx,
                                    bool sirenYield) {
   const auto& wm = perc.worldModelSota;
-  if (!cfg.usesSotaWorldModel() || !wm.active || wm.fmeaFallbackTriggered ||
+  const bool activeWm = cfg.usesSotaWorldModel() || perc.pipelineModules.worldModel.active;
+  if (!activeWm || !wm.active || wm.fmeaFallbackTriggered ||
       sirenYield || safety::isForwardSoilRedundancyLost(perc.soilCameras)) {
     return 0.0f;
   }
@@ -43,7 +44,8 @@ inline float candidateGuidanceCost(const SimConfig& cfg,
 
 inline float guidedSpeedScale(const SimConfig& cfg, const PerceptionFrameOutput& perc) {
   const auto& wm = perc.worldModelSota;
-  if (!cfg.usesSotaWorldModel() || !wm.active || wm.fmeaFallbackTriggered ||
+  const bool activeWm = cfg.usesSotaWorldModel() || perc.pipelineModules.worldModel.active;
+  if (!activeWm || !wm.active || wm.fmeaFallbackTriggered ||
       safety::isForwardSoilRedundancyLost(perc.soilCameras)) {
     return 1.0f;
   }
