@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Math.hpp"
+#include "perception/spatial/SpatialContract.hpp"
 #include "world/WorldTypes.hpp"
 #include <array>
 #include <cstdint>
@@ -127,12 +128,8 @@ struct EvalMetrics {
     double totalPipelineMs = 0.0;
 };
 
-struct alignas(16) V15Gaussian3D {
-  Vec4 meanOpacity;  // wx, wy, wz, alpha (Y up, world space)
-  Vec4 scaleSem;     // sx, sy, sz, semF
-  Vec4 velYaw;       // vx, vz, yaw, isDynamic
-  Vec4 colorConf;    // r, g, b, confidence
-};
+using GaussianPrimitive3D = spatial::GaussianPrimitive3D;
+using V15Gaussian3D = spatial::GaussianPrimitive3D;
 
 struct V15PerceptionSummary {
     bool active = false;
@@ -203,8 +200,16 @@ struct PerceptionFrameOutput {
     V15PerceptionSummary v15{};
     GaussianFormer3DSummary gaussianFormer3D{};
     WorldModelSotaSummary worldModelSota{};
+    spatial::SpatialBackendTelemetry spatialBackend{};
   std::vector<V15Gaussian3D> v15Gaussians;
   std::vector<uint8_t> v15RealityRgba;
+
+  std::vector<GaussianPrimitive3D>& spatialGaussians() noexcept {
+    return v15Gaussians;
+  }
+  const std::vector<GaussianPrimitive3D>& spatialGaussians() const noexcept {
+    return v15Gaussians;
+  }
 
   void reserveCoreScratch(size_t maxSoilPatches, size_t maxTracks,
                           size_t maxGhosts) {

@@ -298,6 +298,28 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
     jw.endObject();
   }
 
+  if (perc.spatialBackend.active) {
+    jw.beginObject("spatial_backend");
+    jw.fieldBool("active", true);
+    jw.fieldStr("backend_id",
+                perc.spatialBackend.backendId ? perc.spatialBackend.backendId : "");
+    jw.fieldBool("uses_voxel_grid", perc.spatialBackend.usesVoxelGrid);
+    jw.fieldBool("produces_gaussians", perc.spatialBackend.producesGaussians);
+    jw.fieldBool("splats_to_voxels", perc.spatialBackend.splatsToVoxels);
+    jw.fieldUInt("seed_count", perc.spatialBackend.seedCount);
+    jw.fieldUInt("primitive_count", perc.spatialBackend.primitiveCount);
+    jw.fieldUInt("dynamic_count", perc.spatialBackend.dynamicPrimitiveCount);
+    jw.fieldUInt("static_count", perc.spatialBackend.staticPrimitiveCount);
+    jw.fieldUInt("rejected_invalid_count",
+                 perc.spatialBackend.rejectedInvalidCount);
+    jw.fieldFloat("mean_opacity", perc.spatialBackend.meanOpacity);
+    jw.fieldFloat("mean_confidence", perc.spatialBackend.meanConfidence);
+    if (!perc.gpuStageMs.empty()) {
+      jw.fieldFloat("stage_cpu_ms", perc.spatialBackend.stageCpuMs);
+    }
+    jw.endObject();
+  }
+
   if (perc.gaussianFormer3D.active) {
     jw.beginObject("gaussianformer3d");
     jw.fieldBool("active", true);
