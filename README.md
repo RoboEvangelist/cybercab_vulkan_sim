@@ -19,7 +19,7 @@ A modular, zero-hot-path-allocation **C++ + Vulkan** simulation of the **Tesla C
   - **`gaussians`:** Forces Pure Gaussian mode (no dense voxel SSBOs) on either `v14` or `v15`.
   - **`legacy`:** Forces legacy GPU voxel (`v14`) or hybrid GPU voxel + `GaussianWorldModel` (`v15`) execution.
   - **`gaussianformer3d` (opt-in, ICRA 2026 / arXiv:2505.10685):** Runs [`GaussianFormer3DPipeline`](src/perception/sota/GaussianFormer3DPipeline.hpp) (`VoxelToGaussianInit` with [`GaussianSpatialFilter.hpp`](src/perception/GaussianSpatialFilter.hpp) sign-bleed, vehicle-ray & grounded-column filtering -> `DeformableAttention3D` -> `GaussianToVoxelSplatter`), with YAML voxel/volume tuning (`occupancy_flow.step_x/y/z` + `gaussianformer3d.*`).
-  - **Pluggable Spatial Architecture ([`src/perception/spatial/`](src/perception/spatial/ISpatialBackend.hpp)):** Polymorphic `ISpatialBackend` + CRTP `SpatialBackendBase<Derived>` + Open/Closed [`SpatialBackendFactory`](src/perception/spatial/SpatialBackendFactory.hpp) + unified [`SpatialObstacleView`](src/perception/spatial/SpatialObstacleView.hpp) + 4-pillar [`SpatialMetricsTracker`](src/perception/spatial/SpatialMetricsTracker.hpp), allowing future drop-in backends (e.g., `v16` GaussianFormer-3) without altering planners, world models, viewer, or trace logger.
+  - **Fully Modular 8-Stage Drop-In Architecture ([architecture guide](docs/MODULAR_PIPELINE_ARCHITECTURE.md)):** Every perception and planning stage (`ISoilBackend`, `IFrontEndBackend`, `IDetectorBackend`, `ITrackerBackend`, `IBevBackend`, [`ISpatialBackend`](src/perception/spatial/ISpatialBackend.hpp), `IWorldModelBackend`, `IPlannerBackend`) uses a polymorphic interface + zero-alloc CRTP base + [`BackendRegistry`](src/core/BackendRegistry.hpp) factory + FMEA [`PipelineContract`](src/perception/pipeline/PipelineContract.hpp) + 4-pillar [`SpatialMetricsTracker`](src/perception/spatial/SpatialMetricsTracker.hpp), enabling independent model replacement (e.g., `OC-SORT`, `v16` GaussianFormer-3, `Diffusion`) via YAML/CLI flags (`--soil`, `--frontend`, `--detector`, `--tracker`, `--bev`, `--spatial-rep`, `--world-model`, `--planner`) or constructor DI.
 - **Stage 2/3 World Model & Hierarchical JEPA Switch (`simulation.world_model_mode` or `--world-model legacy|lewm|hjepa`):**
   - **`legacy` (default):** Existing Stage-2 world model and planners.
   - **`lewm` (opt-in, [arXiv:2603.19312](https://arxiv.org/abs/2603.19312)):** SIGReg-regularized `16D` latent encoder ([`LeWmSceneEncoder`](src/perception/sota/LeWmSceneEncoder.hpp)) and action-conditioned rollout engine ([`LeWmLatentModel`](src/perception/sota/LeWmLatentModel.hpp)) with binary weight loading (`--world-model-weights`) and full FMEA fallback.
@@ -45,7 +45,7 @@ cybercab_vulkan_sim/
 │   ├── planning/                   # v14 quintic RSS planner, SafetyCommon, RssCorridor, v15/, sota/
 │   ├── app/                        # Interactive SDL2 + Vulkan HUD viewer, GaussianOverlayMesh & bitmap font
 │   └── main.cpp                    # Interactive / headless CLI entry point
-└── tests/                          # 250 GoogleTest tests (v14/v15/spatial-abstraction/metrics/Stage-1/Stage-2-3/FMEA)
+└── tests/                          # 258 GoogleTest tests (contracts/drop-in swaps/v14/v15/spatial/metrics/FMEA)
 ```
 
 ## Dependencies (Ubuntu / Debian)
@@ -85,6 +85,7 @@ Options:
 - `--pipeline v14|v15` (overrides `simulation.pipeline_version`)
 - `--spatial-rep auto|gaussians|legacy|gaussianformer3d` (`auto` default: `v14` -> Voxels, `v15` -> Pure Gaussians)
 - `--world-model legacy|lewm|hjepa` (overrides `simulation.world_model_mode`)
+- `--soil` / `--frontend` / `--detector` / `--tracker` / `--bev` / `--planner` (swap individual pipeline stages via `simulation.*_mode`)
 - `--world-model-weights <path.bin>` (optional binary weights for `lewm`/`hjepa`; defaults to analytical)
 - `--lighting day|night_glare` (selects daytime or HDR night-glare rendering)
 - `--scenario nominal|jaywalk|occluded|hardbrake|soil_front|soil_mrm|siren|red_light`
