@@ -1,5 +1,8 @@
 #include "perception/PerceptionPipeline.hpp"
 #include "perception/ConfidenceCalibrator.hpp"
+#include "perception/spatial/BevPillarSeedExtractor.hpp"
+#include "perception/spatial/SpatialBackendFactory.hpp"
+#include "perception/spatial/SpatialObstacleView.hpp"
 #include <cmath>
 #include <limits>
 
@@ -8,23 +11,35 @@ namespace cybercab {
 PerceptionPipeline::PerceptionPipeline(const SimConfig& cfg)
     : cfg_(cfg), tracker_(cfg) {
     trackPriorsScratch_.resize(static_cast<size_t>(cfg.btMaxTracks));
+    pillarSeedScratch_.reserve(
+      static_cast<size_t>(std::max(1, cfg.bevNx * cfg.bevNy)) * 2u);
     gtDynScratch_.reserve(32);
     gtInRangeScratch_.reserve(32);
+}
+
+const sota::GaussianFormer3DPipeline* PerceptionPipeline::gaussianFormer3D() const {
+    return spatial::SpatialBackendFactory::tryGetGaussianFormer3D(
+      spatialBackend_.get());
 }
 
 void PerceptionPipeline::init(const VulkanContext& ctx, const CameraRigRenderer& rig) {
     soil_.init(ctx, cfg_, rig.cameraTensorSSBO());
     detr_.init(ctx, cfg_, rig.cameraTensorSSBO(), soil_.patchSSBO());
     bev_.init(ctx, cfg_, detr_.encMemorySSBO(), soil_.patchSSBO());
-    occ_.init(ctx, cfg_, bev_.currBevFeatSSBO(), bev_.currBevMetaSSBO(), bev_.pillarHeightSSBO());
+    if (cfg_.isPureGaussian()) {
+      occ_.initTrackPriorsOnly(ctx, cfg_);
+    } else {
+      occ_.init(ctx, cfg_, bev_.currBevFeatSSBO(), bev_.currBevMetaSSBO(), bev_.pillarHeightSSBO());
+    }
     wm_.init(ctx, cfg_, occ_.trackPriorsSSBO());
     if (cfg_.isV15() && rig.linearHdrEnabled()) {
         v15_ = std::make_unique<v15::V15Pipeline>();
         v15_->init(ctx, cfg_, rig);
     }
-    if (cfg_.isGaussianFormer3D()) {
-        gf3d_ = std::make_unique<sota::GaussianFormer3DPipeline>();
-        gf3d_->init(cfg_);
+    spatialBackend_ = spatial::SpatialBackendFactory::create(
+      cfg_, v15_ ? &v15_->mutableGaussianWorld() : nullptr);
+    if (spatialBackend_) {
+      spatialBackend_->init(cfg_);
     }
     if (cfg_.usesSotaWorldModel()) {
         wmSota_ = std::make_unique<sota::LeWmLatentModel>();
@@ -47,8 +62,9 @@ void PerceptionPipeline::reset() {
     detr_.resetHistory();
     bev_.resetHistory();
     occ_.resetVoxels();
+    pillarSeedScratch_.clear();
+    if (spatialBackend_) spatialBackend_->reset();
     if (v15_) v15_->reset();
-    if (gf3d_) gf3d_->reset();
     if (wmSota_) wmSota_->reset();
     if (hjepa_) hjepa_->reset();
 }
@@ -62,9 +78,9 @@ void PerceptionPipeline::destroy() {
         wmSota_->reset();
         wmSota_.reset();
     }
-    if (gf3d_) {
-        gf3d_->reset();
-        gf3d_.reset();
+    if (spatialBackend_) {
+        spatialBackend_->reset();
+        spatialBackend_.reset();
     }
     if (v15_) {
         v15_->destroy();
@@ -91,9 +107,8 @@ void PerceptionPipeline::prepareFrameCpu(const WorldEngine& world, float dt,
     v15_->beginFrameCpu(world, dt);
   } else {
     out.v15 = {};
-    if (gf3d_) {
-      out.v15Gaussians.reserve(
-        static_cast<size_t>(v15::GaussianWorldModel::kMaxGaussians));
+    if (spatialBackend_ && spatialBackend_->producesGaussians()) {
+      out.spatialGaussians().reserve(spatial::kMaxPublishedPrimitives);
     }
   }
 }
@@ -144,7 +159,12 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
   tracker_.collectActiveTracks(out.tracks);
   tracker_.exportTrackPriorsGpu(ego, trackPriorsScratch_);
 
-  // GPU Batch 2: BEVFormer (Temporal + Spatial) -> Occupancy + Flow + Shadows -> World Model
+  const bool pureGauss = cfg_.isPureGaussian();
+  if (pureGauss) {
+    occ_.uploadTrackPriors(trackPriorsScratch_);
+  }
+
+  // GPU Batch 2: BEVFormer -> (optional Voxel OccFlow) -> World Model
   {
     VkCommandBuffer cmd = ctx.beginSingleTimeCommands();
     if (profiler) {
@@ -157,13 +177,16 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
     if (v15_) {
       v15_->recordBackEnd(cmd, ego, dt, trackPriorsScratch_, profiler);
     }
-    if (profiler) {
-      profiler->beginStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    if (!pureGauss) {
+      if (profiler) {
+        profiler->beginStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      }
+      occ_.recordDispatch(cmd, cfg_, ego, dt, trackPriorsScratch_, enableShadows);
+      if (profiler) {
+        profiler->endStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      }
     }
-
-    occ_.recordDispatch(cmd, cfg_, ego, dt, trackPriorsScratch_, enableShadows);
     if (profiler) {
-      profiler->endStage(cmd, "6_occ_flow", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
       profiler->beginStage(cmd, "7_world_model", VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
 
@@ -176,23 +199,32 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
   }
 
   out.bevSummary = bev_.readbackSummary();
-  occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
+  const std::vector<ActiveVoxel>* structureSeeds = nullptr;
+  if (pureGauss) {
+    out.activeVoxels.clear();
+    out.shadowVoxels.clear();
+    spatial::BevPillarSeedExtractor::extract(
+      cfg_, ego, bev_.acquireHostView(), trackPriorsScratch_, pillarSeedScratch_);
+    structureSeeds = &pillarSeedScratch_;
+  } else {
+    occ_.readbackVoxels(cfg_, ego, out.activeVoxels, out.shadowVoxels);
+  }
   wm_.readbackGhosts(out.worldGhosts);
   if (cfg_.isV15()) calib::calibrateFrame(cfg_, out);
-  if (gf3d_) {
-    const v15::StaticSpatialMemory* staticMemPtr = v15_ ? &v15_->staticMemory() : nullptr;
-    gf3d_->runStage(cfg_, ego, &rig, staticMemPtr, out);
-  } else {
-    out.gaussianFormer3D = {};
+  out.gaussianFormer3D = {};
+  if (spatialBackend_) {
+    const spatial::SpatialBackendContext sCtx{
+      cfg_, ego, &rig, structureSeeds,
+      v15_ ? &v15_->staticMemory() : nullptr,
+      v15_ ? &v15_->patchTokenizer() : nullptr, dt};
+    spatialBackend_->step(sCtx, out);
   }
   if (v15_) {
-    const std::vector<V15Gaussian3D>* gfGauss = gf3d_ ? &gf3d_->v15Gaussians() : nullptr;
-    v15_->finishBackEnd(ctx, ego, out, profiler, gfGauss);
-  } else if (gf3d_) {
-    out.v15Gaussians.assign(gf3d_->v15Gaussians().begin(),
-                            gf3d_->v15Gaussians().end());
-  } else {
-    out.v15Gaussians.clear();
+    const std::vector<V15Gaussian3D>* externalPtr =
+      (spatialBackend_ && spatialBackend_->producesGaussians())
+        ? &out.spatialGaussians()
+        : nullptr;
+    v15_->finishBackEnd(ctx, ego, out, profiler, externalPtr, structureSeeds);
   }
   if (wmSota_) {
     wmSota_->stepFrame(cfg_, world, out, dt, out.worldModelSota);
@@ -324,38 +356,10 @@ EvalMetrics PerceptionPipeline::evaluateAgainstGroundTruth(const WorldEngine& wo
                     m.misclassifiedTrucks++;
                 }
             }
-            const float cosY = std::cos(truck.yaw), sinY = std::sin(truck.yaw);
-            for (const auto& v : out.activeVoxels) {
-                const float dx = v.wx - truck.pos.x;
-                const float dz = v.wz - truck.pos.z;
-                const float locX = dx * cosY - dz * sinY;
-                const float locZ = dx * sinY + dz * cosY;
-                if (std::abs(locX) <= truck.halfExtents.x + 0.6f &&
-                    std::abs(locZ) <= truck.halfExtents.z + 0.6f &&
-                    v.wy <= truck.halfExtents.y * 2.0f + 0.6f) {
-                    if (v.sem == SemanticClass::Vehicle) m.truckVehVoxels++;
-                    else if (v.sem == SemanticClass::Pedestrian) m.truckPedVoxels++;
-                }
-            }
         }
     }
-
-    const Vec2 signAnchors[] = {
-        {6.5f, WorldEngine::kLoopHalfZ - 6.2f},
-        {12.5f, -WorldEngine::kLoopHalfZ - 5.6f},
-        {-34.0f, WorldEngine::kLoopHalfZ + 5.6f},
-        {WorldEngine::kLoopHalfX - 6.0f, 0.0f},
-        {WorldEngine::kLoopHalfX + 6.0f, 0.0f},
-    };
-    for (const auto& v : out.activeVoxels) {
-        if (v.sem != SemanticClass::SignalSign && v.sem != SemanticClass::Static) continue;
-        for (const auto& sa : signAnchors) {
-            if (std::hypot(v.wx - sa.x, v.wz - sa.y) <= 2.2f) {
-                m.signPoleVoxels++;
-                break;
-            }
-        }
-    }
+    spatial::accumulateGroundTruthSpatialCounts(
+      out, world, 42.0f, m.truckVehVoxels, m.truckPedVoxels, m.signPoleVoxels);
 
     m.matchedGtObjects = matchedGt;
     m.detRecall = (!gtInRangeScratch_.empty()) ? (static_cast<float>(matchedGt) / static_cast<float>(gtInRangeScratch_.size())) : 0.0f;

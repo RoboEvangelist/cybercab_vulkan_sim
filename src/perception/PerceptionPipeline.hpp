@@ -10,6 +10,7 @@
 #include "perception/PerceptionTypes.hpp"
 #include "perception/SoilDetector.hpp"
 #include "perception/WorldModel.hpp"
+#include "perception/spatial/ISpatialBackend.hpp"
 #include "perception/sota/GaussianFormer3DPipeline.hpp"
 #include "perception/sota/HJepaHierarchy.hpp"
 #include "perception/sota/LeWmLatentModel.hpp"
@@ -63,7 +64,10 @@ public:
     const OccupancyFlowNet& occupancyFlow() const { return occ_; }
     const WorldModel& worldModel() const { return wm_; }
     const v15::V15Pipeline* v15() const { return v15_.get(); }
-    const sota::GaussianFormer3DPipeline* gaussianFormer3D() const { return gf3d_.get(); }
+    const sota::GaussianFormer3DPipeline* gaussianFormer3D() const;
+    const spatial::ISpatialBackend* spatialBackend() const {
+      return spatialBackend_.get();
+    }
     const sota::LeWmLatentModel* worldModelSota() const { return wmSota_.get(); }
     const sota::HJepaHierarchy* hjepaHierarchy() const { return hjepa_.get(); }
 
@@ -76,12 +80,13 @@ private:
     OccupancyFlowNet occ_;
     WorldModel wm_;
     std::unique_ptr<v15::V15Pipeline> v15_;
-    std::unique_ptr<sota::GaussianFormer3DPipeline> gf3d_;
+    std::unique_ptr<spatial::ISpatialBackend> spatialBackend_;
     std::unique_ptr<sota::LeWmLatentModel> wmSota_;
     std::unique_ptr<sota::HJepaHierarchy> hjepa_;
 
     // Pre-allocated hot-path scratch buffers
     std::vector<TrackPriorGpu> trackPriorsScratch_;
+    std::vector<ActiveVoxel> pillarSeedScratch_;
     mutable std::vector<OBB> gtDynScratch_;
     mutable std::vector<OBB> gtInRangeScratch_;
 
