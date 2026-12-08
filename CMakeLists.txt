@@ -134,6 +134,8 @@ add_library(cybercab_perception SHARED
     src/perception/sota/DeformableAttention3D.cpp
     src/perception/sota/GaussianToVoxelSplatter.cpp
     src/perception/sota/GaussianFormer3DPipeline.cpp
+    src/perception/spatial/BevPillarSeedExtractor.cpp
+    src/perception/spatial/SpatialBackendFactory.cpp
     src/perception/sota/LeWmWeights.cpp
     src/perception/sota/LeWmSceneEncoder.cpp
     src/perception/sota/LeWmLatentModel.cpp
@@ -150,6 +152,8 @@ add_library(cybercab_planning SHARED
     src/planning/v15/AutoregSafety.cpp
     src/planning/v15/GaussianRolloutScorer.cpp
     src/planning/v15/AutoregressivePolicy.cpp
+    src/perception/spatial/SpatialMetricsTracker.cpp
+    src/perception/spatial/SpatialMetricsReport.cpp
 )
 target_link_libraries(cybercab_planning PUBLIC cybercab_perception)
 target_compile_options(cybercab_planning PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
@@ -232,6 +236,9 @@ add_executable(cybercab_tests
     tests/test_fmea_phase3_phase5_regressions.cpp
     tests/test_perf_optimizations_parity.cpp
     tests/test_gaussian_empty_space_placement.cpp
+    tests/test_spatial_backend_abstraction.cpp
+    tests/test_v15_pure_gaussian_default.cpp
+    tests/test_spatial_metrics_benchmark.cpp
 )
 add_dependencies(cybercab_tests compile_shaders)
 target_link_libraries(cybercab_tests PRIVATE
