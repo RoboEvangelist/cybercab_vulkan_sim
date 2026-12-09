@@ -8,6 +8,18 @@
 namespace cybercab {
 namespace {
 
+constexpr int kInvalidCamIdx = -1;
+constexpr int kCovPosXIdx = 0;
+constexpr int kCovPosZIdx = 5;
+constexpr int kCovVelXIdx = 10;
+constexpr int kCovVelZIdx = 15;
+constexpr float kMinPosVarM2 = 0.01f;
+constexpr float kMinVelVarMs2 = 0.01f;
+constexpr float kAxisVarianceAvgFactor = 0.5f;
+constexpr float kZeroHeightVal = 0.0f;
+constexpr float kZeroShapeConf = 0.0f;
+constexpr float kLostVelDecayPerSec = 1.4f;
+
 struct RayDelta {
     bool valid = false;
     float rx = 0.0f;
@@ -311,7 +323,21 @@ void ByteTracker::updateTrack(InternalTrack& tr, const EgoState& ego, const Dete
     tr.lastDetPos.x += alpha * (det.worldPos.x - tr.lastDetPos.x);
     tr.lastDetPos.y = det.worldPos.y;
     tr.lastDetPos.z += alpha * (det.worldPos.z - tr.lastDetPos.z);
+    const bool camSwitched =
+      (tr.lastCamIndex > kInvalidCamIdx && det.camIndex != tr.lastCamIndex);
     tr.lastCamIndex = det.camIndex;
+
+    const Vec3 curPos{tr.x[0], tr.pub.halfExtents.y, tr.x[1]};
+    const Vec3 curVel{tr.x[2], kZeroHeightVal, tr.x[3]};
+    const float curSigmaM =
+      std::sqrt(std::max(kMinPosVarM2, tr.P[kCovPosXIdx] + tr.P[kCovPosZIdx]));
+    const float curVelSigmaMs = std::sqrt(
+      kAxisVarianceAvgFactor *
+      std::max(kMinVelVarMs2, tr.P[kCovVelXIdx] + tr.P[kCovVelZIdx]));
+    HeadingEstimator::onMatchedUpdate(
+      {tr.lastDt, tr.pub.semantic, curPos, curVel, ego.pos,
+       curSigmaM, curVelSigmaMs, det.yaw, det.shapeAxisConf, camSwitched},
+      tr.heading);
 }
 
 void ByteTracker::spawnTrack(const Detection3D& det) {
@@ -329,7 +355,10 @@ void ByteTracker::spawnTrack(const Detection3D& det) {
     multicam::popcountMask(tr.pub.corroboratingCamMask));
     tr.pub.hits = 1;
     tr.pub.timeSinceUpdateSec = 0.0f;
-    tr.pub.yaw = det.yaw;
+    HeadingEstimator::initFromSpawn(det, tr.heading);
+    tr.pub.yaw = tr.heading.yaw;
+    tr.pub.yawSigmaRad = tr.heading.yawSigmaRad;
+    tr.pub.headingLocked = tr.heading.locked;
     tr.lastDetPos = det.worldPos;
     tr.lastCamIndex = det.camIndex;
     tr.classVotes[std::clamp(static_cast<int>(det.semantic), 0, 3)] = det.score;
@@ -347,11 +376,12 @@ void ByteTracker::spawnTrack(const Detection3D& det) {
 
 void ByteTracker::refreshTrackPose(InternalTrack& tr, const EgoState& ego) {
     tr.pub.worldPos = {tr.x[0], tr.pub.halfExtents.y, tr.x[1]};
-    tr.pub.worldVel = {tr.x[2], 0.0f, tr.x[3]};
-    tr.pub.posSigmaM = std::sqrt(std::max(0.01f, tr.P[0] + tr.P[5]));
-    if (std::hypot(tr.x[2], tr.x[3]) > 0.35f) {
-        tr.pub.yaw = std::atan2(tr.x[2], tr.x[3]);
-    }
+    tr.pub.worldVel = {tr.x[2], kZeroHeightVal, tr.x[3]};
+    tr.pub.posSigmaM =
+      std::sqrt(std::max(kMinPosVarM2, tr.P[kCovPosXIdx] + tr.P[kCovPosZIdx]));
+    tr.pub.yaw = tr.heading.yaw;
+    tr.pub.yawSigmaRad = tr.heading.yawSigmaRad;
+    tr.pub.headingLocked = tr.heading.locked;
     const float dx = tr.x[0] - ego.pos.x;
     const float dz = tr.x[1] - ego.pos.z;
     const float s = std::sin(ego.yaw), c = std::cos(ego.yaw);
@@ -462,9 +492,13 @@ void ByteTracker::update(float dt, const EgoState& ego, const std::vector<Detect
                 tracks_[t].pub.state = TrackState::Removed;
             } else {
                 tracks_[t].pub.state = TrackState::Lost;
-                const float damp = std::exp(-safeDt * 1.4f);
+                const float damp = std::exp(-safeDt * kLostVelDecayPerSec);
                 tracks_[t].x[2] *= damp;
                 tracks_[t].x[3] *= damp;
+                HeadingEstimator::onUnmatchedStep(
+                  safeDt, tracks_[t].pub.semantic,
+                  {tracks_[t].x[0], tracks_[t].pub.halfExtents.y, tracks_[t].x[1]},
+                  tracks_[t].heading);
             }
         }
         refreshTrackPose(tracks_[t], ego);
@@ -515,6 +549,14 @@ void ByteTracker::update(float dt, const EgoState& ego, const std::vector<Detect
             }
       if (dupTrack) {
         multicam::applyTrackCorroboration(dupTrack->pub, det);
+        if (!dupTrack->heading.hasMotionHeading &&
+            !dupTrack->heading.shapeAxisLatched &&
+            det.shapeAxisConf > kZeroShapeConf) {
+          HeadingEstimator::fuseShapeObservation(
+            det.yaw, det.shapeAxisConf, dupTrack->heading);
+          dupTrack->pub.yaw = dupTrack->heading.yaw;
+          dupTrack->pub.yawSigmaRad = dupTrack->heading.yawSigmaRad;
+        }
       } else {
                 const size_t before = tracks_.size();
                 spawnTrack(det);

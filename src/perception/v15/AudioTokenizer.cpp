@@ -22,17 +22,35 @@ float hashNoise(uint32_t s) {
     return (static_cast<float>(s & 0xFFFFu) / 32767.5f) - 1.0f;
 }
 
-float goertzelPower(const float* samples, int count, float targetHz, float fs) {
-    const float w = 2.0f * kPi * targetHz / fs;
-    const float coeff = 2.0f * std::cos(w);
+constexpr float kTwoPi = 2.0f * kPi;
+constexpr float kHannHalfWeight = 0.5f;
+constexpr float kGoertzelCoeffScale = 2.0f;
+
+const std::array<float, AudioTokenizer::kFrameSamples>& hannWindow() {
+    static const std::array<float, AudioTokenizer::kFrameSamples> kWin = []() {
+        std::array<float, AudioTokenizer::kFrameSamples> w{};
+        const float denom = static_cast<float>(AudioTokenizer::kFrameSamples - 1);
+        for (int i = 0; i < AudioTokenizer::kFrameSamples; ++i) {
+            w[static_cast<size_t>(i)] =
+                kHannHalfWeight -
+                kHannHalfWeight * std::cos((kTwoPi * static_cast<float>(i)) / denom);
+        }
+        return w;
+    }();
+    return kWin;
+}
+
+float goertzelPowerPreWindowed(const float* winSamples, int count, float targetHz, float fs) {
+    const float w = kTwoPi * targetHz / fs;
+    const float coeff = kGoertzelCoeffScale * std::cos(w);
     float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
     for (int i = 0; i < count; ++i) {
-        const float win = 0.5f - 0.5f * std::cos((2.0f * kPi * i) / (count - 1));
-        s0 = samples[i] * win + coeff * s1 - s2;
+        s0 = winSamples[i] + coeff * s1 - s2;
         s2 = s1;
         s1 = s0;
     }
-    return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / static_cast<float>(count * count);
+    const float countF = static_cast<float>(count);
+    return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (countF * countF);
 }
 
 float sampleLinear(const float* buf, float idx) {
@@ -94,56 +112,90 @@ void AudioTokenizer::synthesize48kHzFrame(const WorldEngine& world, uint32_t fra
 }
 
 AudioToken AudioTokenizer::process48kHzFrame(const std::array<std::array<float, kFrameSamples>, kNumMics>& pcm) {
+    constexpr std::array<float, 5> kSirenBandHz{720.0f, 820.0f, 920.0f, 1040.0f, 1180.0f};
+    constexpr std::array<float, 3> kAmbBandHz{180.0f, 280.0f, 380.0f};
+    constexpr float kNumAmbBandsF = static_cast<float>(kAmbBandHz.size());
+    constexpr float kMinAmbPower = 1e-7f;
+    constexpr float kSnrBaseline = 4.0f;
+    constexpr float kSnrScale = 16.0f;
+    constexpr float kSirenDetectConfThresh = 0.35f;
+    constexpr int kCoarseAzimuthBins = 36;
+    constexpr int kFineAzimuthHalfSteps = 8;
+    constexpr float kFineAzimuthStepDeg = 1.25f;
+    constexpr float kInitBestPower = -1.0f;
+    constexpr int kNumDopplerBins = 64;
+    constexpr float kDopplerStartHz = 856.0f;
+    constexpr float kDopplerStepHz = 2.0f;
+    constexpr float kDopplerNormHz = 60.0f;
+    constexpr float kMinSnrForLog = 1.0f;
+    constexpr float kLogSnrNorm = 3.0f;
+    constexpr float kPeakFreqNormHz = 1500.0f;
+
     AudioToken tok{};
+    const auto& win = hannWindow();
+    std::array<std::array<float, kFrameSamples>, kNumMics> winPcm{};
+    for (int m = 0; m < kNumMics; ++m) {
+        const float* src = pcm[static_cast<size_t>(m)].data();
+        float* dst = winPcm[static_cast<size_t>(m)].data();
+        for (int i = 0; i < kFrameSamples; ++i) {
+            dst[i] = src[i] * win[static_cast<size_t>(i)];
+        }
+    }
+
     const float fs = static_cast<float>(kSampleRateHz);
     float sirenPower = 0.0f, ambPower = 0.0f;
     for (int m = 0; m < kNumMics; ++m) {
-        for (float f : {720.0f, 820.0f, 920.0f, 1040.0f, 1180.0f}) {
-            sirenPower = std::max(sirenPower, goertzelPower(pcm[m].data(), kFrameSamples, f, fs));
+        const float* wm = winPcm[static_cast<size_t>(m)].data();
+        for (const float f : kSirenBandHz) {
+            sirenPower = std::max(sirenPower, goertzelPowerPreWindowed(wm, kFrameSamples, f, fs));
         }
         float localAmb = 0.0f;
-        for (float f : {180.0f, 280.0f, 380.0f}) localAmb += goertzelPower(pcm[m].data(), kFrameSamples, f, fs);
-        ambPower += localAmb / 3.0f;
+        for (const float f : kAmbBandHz) {
+            localAmb += goertzelPowerPreWindowed(wm, kFrameSamples, f, fs);
+        }
+        ambPower += localAmb / kNumAmbBandsF;
     }
-    ambPower = std::max(1e-7f, ambPower / static_cast<float>(kNumMics));
+    ambPower = std::max(kMinAmbPower, ambPower / static_cast<float>(kNumMics));
     const float snr = sirenPower / ambPower;
-    tok.confidence = clampf((snr - 4.0f) / 16.0f, 0.0f, 1.0f);
-    tok.sirenDetected = (tok.confidence > 0.35f);
+    tok.confidence = clampf((snr - kSnrBaseline) / kSnrScale, 0.0f, 1.0f);
+    tok.sirenDetected = (tok.confidence > kSirenDetectConfThresh);
     if (!tok.sirenDetected) return tok;
 
-    float bestTheta = 0.0f, bestP = -1.0f;
-    for (int k = 0; k < 36; ++k) {
-        const float th = -kPi + (2.0f * kPi * k) / 36.0f;
+    float bestTheta = 0.0f, bestP = kInitBestPower;
+    for (int k = 0; k < kCoarseAzimuthBins; ++k) {
+        const float th = -kPi + (kTwoPi * static_cast<float>(k)) /
+                                   static_cast<float>(kCoarseAzimuthBins);
         const float p = beamPower(pcm, th);
         if (p > bestP) { bestP = p; bestTheta = th; }
     }
     const float coarseTh = bestTheta;
-    for (int k = -8; k <= 8; ++k) {
-        const float th = wrapAngle(coarseTh + degToRad(1.25f * static_cast<float>(k)));
+    for (int k = -kFineAzimuthHalfSteps; k <= kFineAzimuthHalfSteps; ++k) {
+        const float th = wrapAngle(coarseTh + degToRad(kFineAzimuthStepDeg * static_cast<float>(k)));
         const float p = beamPower(pcm, th);
         if (p > bestP) { bestP = p; bestTheta = th; }
     }
     tok.bearingVehRad = wrapAngle(bestTheta);
 
-    float bestF = kPilotCarrierHz, bestFp = -1.0f;
-    for (int i = 0; i <= 64; ++i) {
-      const float f = 856.0f + 2.0f * static_cast<float>(i);
-      float pSum = 0.0f;
-      for (int m = 0; m < kNumMics; ++m) {
-        pSum += goertzelPower(pcm[m].data(), kFrameSamples, f, fs);
-      }
-      const float p = pSum / static_cast<float>(kNumMics);
-      if (p > bestFp) {
-        bestFp = p;
-        bestF = f;
-      }
+    float bestF = kPilotCarrierHz, bestFp = kInitBestPower;
+    for (int i = 0; i <= kNumDopplerBins; ++i) {
+        const float f = kDopplerStartHz + kDopplerStepHz * static_cast<float>(i);
+        float pSum = 0.0f;
+        for (int m = 0; m < kNumMics; ++m) {
+            pSum += goertzelPowerPreWindowed(
+                winPcm[static_cast<size_t>(m)].data(), kFrameSamples, f, fs);
+        }
+        const float p = pSum / static_cast<float>(kNumMics);
+        if (p > bestFp) {
+            bestFp = p;
+            bestF = f;
+        }
     }
     tok.peakFreqHz = bestF;
     tok.dopplerShiftHz = bestF - kPilotCarrierHz;
     tok.embed = {tok.confidence, std::sin(tok.bearingVehRad), std::cos(tok.bearingVehRad),
-                 clampf(tok.dopplerShiftHz / 60.0f, -1.0f, 1.0f),
-                 clampf(std::log10(std::max(snr, 1.0f)) / 3.0f, 0.0f, 1.0f),
-                 bestF / 1500.0f, 0.0f, 1.0f};
+                 clampf(tok.dopplerShiftHz / kDopplerNormHz, -1.0f, 1.0f),
+                 clampf(std::log10(std::max(snr, kMinSnrForLog)) / kLogSnrNorm, 0.0f, 1.0f),
+                 bestF / kPeakFreqNormHz, 0.0f, 1.0f};
     return tok;
 }
 

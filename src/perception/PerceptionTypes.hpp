@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Math.hpp"
+#include "perception/HeadingMath.hpp"
 #include "perception/pipeline/PipelineTelemetry.hpp"
 #include "perception/spatial/SpatialContract.hpp"
 #include "world/WorldTypes.hpp"
@@ -56,6 +57,8 @@ struct Detection3D {
     Detection2D det2d{};
   uint8_t corroboratingCamMask = 0u;
   int corroboratingCamCount = 1;
+  float yawSigmaRad = kUnobservableYawSigmaRad;
+  float shapeAxisConf = kZeroShapeAxisConf;
 };
 
 enum class TrackState : uint8_t {
@@ -81,6 +84,8 @@ struct Track3D {
     bool matchedLowConf = false; // True when kept alive by ByteTrack Stage-2!
   uint8_t corroboratingCamMask = 0u;
   int corroboratingCamCount = 1;
+  float yawSigmaRad = kUnobservableYawSigmaRad;
+  bool headingLocked = true;
 };
 
 struct alignas(16) TrackPriorGpu {
@@ -205,6 +210,7 @@ struct PerceptionFrameOutput {
     pipeline::PipelineModulesTelemetry pipelineModules{};
   std::vector<V15Gaussian3D> v15Gaussians;
   std::vector<uint8_t> v15RealityRgba;
+  uint64_t frameSeq = 0u;
 
   std::vector<GaussianPrimitive3D>& spatialGaussians() noexcept {
     return v15Gaussians;

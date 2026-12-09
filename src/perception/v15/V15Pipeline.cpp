@@ -138,7 +138,9 @@ void V15Pipeline::finishBackEnd(
     const std::vector<ActiveVoxel>* structureSeeds) {
     if (!initialized_ || !cfg_) return;
     if (externalGaussians != nullptr) {
+      if (externalGaussians != &gaussianWorld_.gaussians()) {
         gaussianWorld_.setExternalGaussians(*externalGaussians);
+      }
     } else {
         gaussianWorld_.updateFromPerception(
           *cfg_, ego, staticMem_, patchTokenizer_, out, structureSeeds);
@@ -169,8 +171,15 @@ void V15Pipeline::finishBackEnd(
         rearClearM = std::min(rearClearM, std::max(0.0f, (-0.94f - pIso.x) - longExt));
       }
     }
-  out.v15Gaussians.assign(gaussianWorld_.gaussians().begin(),
-                          gaussianWorld_.gaussians().end());
+  const bool alreadySynced =
+    externalGaussians != nullptr &&
+    (externalGaussians == &out.v15Gaussians ||
+     externalGaussians == &gaussianWorld_.gaussians()) &&
+    out.v15Gaussians.size() == gaussianWorld_.gaussians().size();
+  if (!alreadySynced) {
+    out.v15Gaussians.assign(gaussianWorld_.gaussians().begin(),
+                            gaussianWorld_.gaussians().end());
+  }
   gaussianWorld_.downloadRealityViewRGBA(out.v15RealityRgba);
   out.forwardEpistemicSigma += lat.surpriseSigmaDelta;
   out.v15 = {true,

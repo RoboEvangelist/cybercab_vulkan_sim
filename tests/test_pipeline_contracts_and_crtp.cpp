@@ -1,6 +1,9 @@
 #include "MetricsEvalHelpers.hpp"
 #include "config/SimConfig.hpp"
 #include "core/BackendRegistry.hpp"
+#include "core/VulkanImage.hpp"
+#include "core/VulkanPipeline.hpp"
+#include "perception/PerceptionPipeline.hpp"
 #include "perception/pipeline/IBevBackend.hpp"
 #include "perception/pipeline/IDetectorBackend.hpp"
 #include "perception/pipeline/IFrontEndBackend.hpp"
@@ -180,6 +183,199 @@ TEST_F(PipelineContractsAndCrtpTest, AllSevenCrtpBasesAreZeroAllocInSteadyState)
   EXPECT_STREQ(out.pipelineModules.bev.backendId, "stub_bev"); EXPECT_STREQ(out.pipelineModules.worldModel.backendId, "stub_world");
   EXPECT_STREQ(cmd.plannerBackend.backendId, "stub_planner"); EXPECT_NE(hv.meta, nullptr);
   wm.destroy(); bev.destroy(); det.destroy(); front.destroy(); soil.destroy(); dummy.destroy();
+}
+
+TEST_F(PipelineContractsAndCrtpTest,
+       BevFormerVoxelModeSkipsDeviceLocalHostReadbackAndStaysFast) {
+  constexpr int kWarmupSteps = 3;
+  constexpr int kMeasuredSteps = 12;
+  constexpr int kSteadyStateIters = 12;
+  constexpr float kMaxBevStepCpuMs = 0.50f;
+  constexpr uint64_t kZeroSeq = 0u;
+  constexpr long kZeroHeapDeltaBytes = 0L;
+
+  SimConfig cfg =
+    SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
+  cfg.pipelineVersion = "v14";
+  cfg.spatialRepMode = "auto";
+  cfg.initialResMode = "half";
+
+  WorldEngine world(cfg);
+  CameraRigRenderer rig;
+  rig.init(s_ctx, cfg, world);
+  PerceptionPipeline pipe(cfg);
+  pipe.init(s_ctx, rig);
+
+  EXPECT_FALSE(pipe.bevFormer().hasHostPillars());
+
+  PerceptionFrameOutput out{};
+  const float dt = 1.0f / cfg.controlHz;
+  uint64_t prevSeq = kZeroSeq;
+  double sumBevCpuMs = 0.0;
+  for (int step = 0; step < kWarmupSteps + kMeasuredSteps; ++step) {
+    pipe.runCamerasAndFrame(
+      s_ctx, rig, world, static_cast<float>(step) * dt, dt,
+      cfg.occEnableShadows, out, nullptr);
+    EXPECT_GT(out.frameSeq, prevSeq);
+    prevSeq = out.frameSeq;
+    if (step >= kWarmupSteps) {
+      sumBevCpuMs += static_cast<double>(out.pipelineModules.bev.stageCpuMs);
+    }
+    world.stepAgents(dt);
+  }
+  const double meanBevCpuMs =
+    sumBevCpuMs / static_cast<double>(kMeasuredSteps);
+  EXPECT_LT(meanBevCpuMs, static_cast<double>(kMaxBevStepCpuMs));
+
+  spatial::BevPillarHostView hv{};
+  const BevSummary refSummary = pipe.bevFormer().readbackSummary();
+  const BevSummary fusedSummary =
+    pipe.bevFormer().readbackSummaryAndHostView(&hv);
+  EXPECT_FALSE(hv.isValid());
+  EXPECT_EQ(fusedSummary.observedCells, refSummary.observedCells);
+
+  const long heapBefore = heapBytes();
+  for (int i = 0; i < kSteadyStateIters; ++i) {
+    const BevSummary s = pipe.bevFormer().readbackSummaryAndHostView(&hv);
+    EXPECT_EQ(s.observedCells, refSummary.observedCells);
+    EXPECT_FALSE(hv.isValid());
+  }
+  EXPECT_EQ(heapBytes() - heapBefore, kZeroHeapDeltaBytes);
+
+  const spatial::BevPillarHostView explicitView =
+    pipe.bevFormer().acquireHostView();
+  EXPECT_TRUE(explicitView.isValid());
+
+  pipe.destroy();
+  rig.destroy();
+}
+
+TEST_F(PipelineContractsAndCrtpTest,
+       BevFormerPureGaussianModeProvidesZeroAllocHostView) {
+  constexpr int kWarmupSteps = 3;
+  constexpr int kMeasuredSteps = 10;
+  constexpr int kSteadyStateIters = 12;
+  constexpr float kMaxBevStepCpuMs = 0.50f;
+  constexpr long kZeroHeapDeltaBytes = 0L;
+
+  SimConfig cfg =
+    SimConfig::loadFromYaml(resolveAssetPath("config/cybercab_sim.yaml"));
+  cfg.pipelineVersion = "v15";
+  cfg.spatialRepMode = "auto";
+  cfg.initialResMode = "half";
+
+  WorldEngine world(cfg);
+  CameraRigRenderer rig;
+  rig.init(s_ctx, cfg, world);
+  PerceptionPipeline pipe(cfg);
+  pipe.init(s_ctx, rig);
+
+  EXPECT_TRUE(pipe.bevFormer().hasHostPillars());
+  ASSERT_NE(pipe.v15(), nullptr);
+
+  PerceptionFrameOutput out{};
+  const float dt = 1.0f / cfg.controlHz;
+  double sumBevCpuMs = 0.0;
+  for (int step = 0; step < kWarmupSteps + kMeasuredSteps; ++step) {
+    pipe.runCamerasAndFrame(
+      s_ctx, rig, world, static_cast<float>(step) * dt, dt,
+      cfg.occEnableShadows, out, nullptr);
+    if (step >= kWarmupSteps) {
+      sumBevCpuMs += static_cast<double>(out.pipelineModules.bev.stageCpuMs);
+    }
+    world.stepAgents(dt);
+  }
+  const double meanBevCpuMs =
+    sumBevCpuMs / static_cast<double>(kMeasuredSteps);
+  EXPECT_LT(meanBevCpuMs, static_cast<double>(kMaxBevStepCpuMs));
+  EXPECT_FALSE(out.v15Gaussians.empty());
+  EXPECT_EQ(out.v15Gaussians.size(),
+            pipe.v15()->gaussianWorld().gaussians().size());
+
+  spatial::BevPillarHostView hv{};
+  const BevSummary refSummary = pipe.bevFormer().readbackSummary();
+  const BevSummary fusedSummary =
+    pipe.bevFormer().readbackSummaryAndHostView(&hv);
+  EXPECT_TRUE(hv.isValid());
+  EXPECT_EQ(fusedSummary.observedCells, refSummary.observedCells);
+
+  const long heapBefore = heapBytes();
+  for (int i = 0; i < kSteadyStateIters; ++i) {
+    const BevSummary s = pipe.bevFormer().readbackSummaryAndHostView(&hv);
+    EXPECT_EQ(s.observedCells, refSummary.observedCells);
+    EXPECT_TRUE(hv.isValid());
+  }
+  EXPECT_EQ(heapBytes() - heapBefore, kZeroHeapDeltaBytes);
+
+  pipe.destroy();
+  rig.destroy();
+}
+
+TEST_F(PipelineContractsAndCrtpTest,
+       VulkanImageRecordUploadFromBufferMatchesImmediateUploadZeroAlloc) {
+  constexpr uint32_t kTestImgW = 16u;
+  constexpr uint32_t kTestImgH = 8u;
+  constexpr size_t kRgbaChannels = 4u;
+  constexpr size_t kImgBytes =
+    static_cast<size_t>(kTestImgW) * kTestImgH * kRgbaChannels;
+  constexpr uint32_t kStrideR = 17u;
+  constexpr uint32_t kStrideG = 31u;
+  constexpr uint32_t kStrideB = 53u;
+  constexpr uint32_t kByteMask = 255u;
+  constexpr uint8_t kOpaqueAlpha = 255u;
+  constexpr size_t kChanR = 0u;
+  constexpr size_t kChanG = 1u;
+  constexpr size_t kChanB = 2u;
+  constexpr size_t kChanA = 3u;
+  constexpr int kWarmupUploads = 2;
+  constexpr int kSteadyUploads = 8;
+  constexpr long kZeroHeapDeltaBytes = 0L;
+
+  std::vector<uint8_t> pixels(kImgBytes);
+  for (uint32_t p = 0u; p < kTestImgW * kTestImgH; ++p) {
+    const size_t base = static_cast<size_t>(p) * kRgbaChannels;
+    pixels[base + kChanR] = static_cast<uint8_t>((p * kStrideR) & kByteMask);
+    pixels[base + kChanG] = static_cast<uint8_t>((p * kStrideG) & kByteMask);
+    pixels[base + kChanB] = static_cast<uint8_t>((p * kStrideB) & kByteMask);
+    pixels[base + kChanA] = kOpaqueAlpha;
+  }
+
+  VulkanImage refImg;
+  VulkanImage asyncImg;
+  refImg.create(s_ctx, kTestImgW, kTestImgH, VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                true, VK_FILTER_LINEAR);
+  asyncImg.create(s_ctx, kTestImgW, kTestImgH, VK_FORMAT_R8G8B8A8_UNORM,
+                  VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                  true, VK_FILTER_LINEAR);
+  VulkanBuffer staging;
+  staging.create(
+    s_ctx, static_cast<VkDeviceSize>(kImgBytes),
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  staging.map();
+
+  const uint32_t issuesBefore = s_ctx.validationIssueCount();
+  refImg.uploadRGBA8(pixels.data(), kTestImgW, kTestImgH);
+
+  auto runAsyncUpload = [&]() {
+    staging.upload(pixels.data(), static_cast<VkDeviceSize>(kImgBytes));
+    VkCommandBuffer cmd = s_ctx.beginSingleTimeCommands();
+    asyncImg.recordUploadFromBuffer(cmd, staging, kTestImgW, kTestImgH);
+    s_ctx.endSingleTimeCommands(cmd);
+  };
+  for (int i = 0; i < kWarmupUploads; ++i) runAsyncUpload();
+  const long heapBefore = heapBytes();
+  for (int i = 0; i < kSteadyUploads; ++i) runAsyncUpload();
+  EXPECT_EQ(heapBytes() - heapBefore, kZeroHeapDeltaBytes);
+
+  EXPECT_EQ(asyncImg.layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  EXPECT_EQ(asyncImg.downloadRGBA8(), refImg.downloadRGBA8());
+  EXPECT_EQ(s_ctx.validationIssueCount(), issuesBefore);
+
+  staging.destroy();
+  asyncImg.destroy();
+  refImg.destroy();
 }
 
 }  // namespace

@@ -5,6 +5,7 @@
 #include "core/VulkanContext.hpp"
 #include "core/VulkanPipeline.hpp"
 #include "perception/PerceptionPipeline.hpp"
+#include "app/VisualWorldInterpolator.hpp"
 #include "planning/SimulationSync.hpp"
 #include "planning/TrajectoryPlanner.hpp"
 #include "sensors/CameraRigRenderer.hpp"
@@ -347,19 +348,24 @@ int main(int argc, char** argv) {
         std::string toastMsg = "Vulkan 8-Cam Perception Ready (" + ctx.deviceName() + ")";
         auto lastTime = std::chrono::steady_clock::now();
         cybercab::SimulationSyncClock clock;
+        cybercab::VisualWorldInterpolator visualInterp;
+        constexpr float kMaxInteractiveFrameDtSec = 0.05f;
+        constexpr float kMinInterpAlpha = 0.0f;
+        constexpr float kMaxInterpAlpha = 1.0f;
 
         while (viewer.pollEvents(cfg, world, rig, perception, manual, toggles, toastMsg)) {
             const auto now = std::chrono::steady_clock::now();
             const float rawDt = std::chrono::duration<float>(now - lastTime).count();
             lastTime = now;
 
-            clock.stepFrame(rawDt, dtControl, 0.05f,
+            clock.stepFrame(rawDt, dtControl, kMaxInteractiveFrameDtSec,
                 [&](float simTime, float percDt) {
                     perception.runCamerasAndFrame(
                       ctx, rig, world, simTime, percDt, toggles.showShadows,
                       percOut, &profiler);
                 },
                 [&](int tickIdx, float simTime, float tickDt) {
+                    visualInterp.captureBeforeStep(world);
                     planner.plan(world, percOut, planCmd);
                     world.stepAgents(tickDt);
                     world.stepEgoAndPhysics(tickDt, planCmd, manual);
@@ -368,7 +374,11 @@ int main(int argc, char** argv) {
                     }
                 });
 
-            viewer.renderFrame(cfg, world, rig, percOut, planCmd, toggles, toastMsg);
+            const float interpAlpha = cybercab::clampf(
+                clock.accumSec / dtControl, kMinInterpAlpha, kMaxInterpAlpha);
+            const cybercab::VisualWorldPoseView visualPose =
+                visualInterp.interpolate(world, interpAlpha);
+            viewer.renderFrame(cfg, world, rig, percOut, planCmd, toggles, toastMsg, &visualPose);
         }
 
         if (ctx.device() != VK_NULL_HANDLE) vkDeviceWaitIdle(ctx.device());

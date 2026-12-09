@@ -4,6 +4,7 @@
 #include "perception/spatial/BevPillarSeedExtractor.hpp"
 #include "perception/spatial/SpatialBackendFactory.hpp"
 #include "perception/spatial/SpatialObstacleView.hpp"
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -11,6 +12,9 @@
 
 namespace cybercab {
 namespace {
+
+constexpr uint64_t kFrameSeqIncrement = 1u;
+std::atomic<uint64_t> s_nextPerceptionFrameSeq{0u};
 
 template <typename T>
 const T& requireModule(const T* ptr, const char* name) {
@@ -272,10 +276,15 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
       out.spatialBackend.stageCpuMs};
   }
   if (frontEndBackend_) {
-    const std::vector<V15Gaussian3D>* externalPtr =
-      (spatialBackend_ && spatialBackend_->producesGaussians())
-        ? &out.spatialGaussians()
-        : nullptr;
+    const std::vector<V15Gaussian3D>* externalPtr = nullptr;
+    if (spatialBackend_ && spatialBackend_->producesGaussians()) {
+      const auto* sharedWorld =
+        spatialBackend_->sharesV15WorldModel()
+          ? frontEndBackend_->mutableGaussianWorld()
+          : nullptr;
+      externalPtr = sharedWorld ? &sharedWorld->gaussians()
+                                : &out.spatialGaussians();
+    }
     frontEndBackend_->finishBatch2(
       ctx, ego, out, profiler, externalPtr, structureSeeds);
   }
@@ -294,6 +303,10 @@ void PerceptionPipeline::finishBatch1AndRunBatch2(const VulkanContext& ctx,
     sumMs += kv.second;
   }
   out.eval.totalPipelineMs = sumMs;
+  out.frameSeq =
+    s_nextPerceptionFrameSeq.fetch_add(
+      kFrameSeqIncrement, std::memory_order_relaxed) +
+    kFrameSeqIncrement;
 }
 
 void PerceptionPipeline::runCamerasAndFrame(const VulkanContext& ctx,

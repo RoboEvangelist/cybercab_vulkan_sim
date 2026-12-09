@@ -58,9 +58,10 @@ void VulkanBuffer::createPreferred(const VulkanContext& ctx, VkDeviceSize size,
                                    VkBufferUsageFlags usage,
                                    VkMemoryPropertyFlags preferredMemProps,
                                    VkMemoryPropertyFlags fallbackMemProps) {
+    constexpr VkDeviceSize kMinBufferAllocBytes = 16;
     destroy();
     ctx_ = &ctx;
-    size_ = std::max<VkDeviceSize>(size, 16);
+    size_ = std::max<VkDeviceSize>(size, kMinBufferAllocBytes);
 
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -73,8 +74,10 @@ void VulkanBuffer::createPreferred(const VulkanContext& ctx, VkDeviceSize size,
     vkGetBufferMemoryRequirements(ctx_->device(), buffer_, &req);
 
     uint32_t memIdx = 0;
+    bool usedPreferred = false;
     if (ctx_->tryFindMemoryType(req.memoryTypeBits, preferredMemProps, memIdx)) {
         memProps_ = preferredMemProps;
+        usedPreferred = true;
     } else {
         memIdx = ctx_->findMemoryType(req.memoryTypeBits, fallbackMemProps);
         memProps_ = fallbackMemProps;
@@ -84,8 +87,27 @@ void VulkanBuffer::createPreferred(const VulkanContext& ctx, VkDeviceSize size,
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = memIdx;
-    VK_CHECK(vkAllocateMemory(ctx_->device(), &mai, nullptr, &memory_));
+    const VkResult allocRes = vkAllocateMemory(ctx_->device(), &mai, nullptr, &memory_);
+    if (allocRes != VK_SUCCESS && usedPreferred && preferredMemProps != fallbackMemProps) {
+        // Gracefully fall back if small ReBAR DEVICE_LOCAL|HOST_VISIBLE heap is exhausted.
+        memory_ = VK_NULL_HANDLE;
+        mai.memoryTypeIndex = ctx_->findMemoryType(req.memoryTypeBits, fallbackMemProps);
+        memProps_ = fallbackMemProps;
+        VK_CHECK(vkAllocateMemory(ctx_->device(), &mai, nullptr, &memory_));
+    } else {
+        VK_CHECK(allocRes);
+    }
     VK_CHECK(vkBindBufferMemory(ctx_->device(), buffer_, memory_, 0));
+}
+
+void VulkanBuffer::createDeviceUpload(const VulkanContext& ctx, VkDeviceSize size,
+                                      VkBufferUsageFlags usage) {
+    createPreferred(
+        ctx, size, usage,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    map();
 }
 
 void VulkanBuffer::createHostReadback(const VulkanContext& ctx, VkDeviceSize size,
@@ -142,6 +164,22 @@ void VulkanBuffer::invalidateCache() const {
     if ((memProps_ & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
         (memProps_ & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0 && ctx_) {
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory_, 0, VK_WHOLE_SIZE};
+        vkInvalidateMappedMemoryRanges(ctx_->device(), 1, &range);
+    }
+}
+
+void VulkanBuffer::invalidateCacheRange(VkDeviceSize offset, VkDeviceSize bytes) const {
+    if (bytes == 0 || offset >= size_ || !ctx_ ||
+        ctx_->device() == VK_NULL_HANDLE || memory_ == VK_NULL_HANDLE) {
+        return;
+    }
+    if ((memProps_ & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
+        (memProps_ & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+        const VkDeviceSize clampedBytes = std::min(bytes, size_ - offset);
+        const VkDeviceSize atom =
+            ctx_->deviceProperties().limits.nonCoherentAtomSize;
+        const VkMappedMemoryRange range =
+            makeAlignedMappedRange(memory_, size_, atom, offset, clampedBytes);
         vkInvalidateMappedMemoryRanges(ctx_->device(), 1, &range);
     }
 }

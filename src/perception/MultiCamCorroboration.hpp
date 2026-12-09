@@ -49,6 +49,11 @@ inline void applyDetectionCorroboration(Detection3D& keep,
   const uint8_t merged = static_cast<uint8_t>(baseMask | addMask);
   const int newCount = std::max(kMinCorrobCams, popcountMask(merged));
   keep.corroboratingCamMask = merged;
+  if (cand.shapeAxisConf > keep.shapeAxisConf) {
+    keep.yaw = cand.yaw;
+    keep.yawSigmaRad = cand.yawSigmaRad;
+    keep.shapeAxisConf = cand.shapeAxisConf;
+  }
   if (newCount > keep.corroboratingCamCount) {
     const int delta = newCount - keep.corroboratingCamCount;
     keep.corroboratingCamCount = newCount;

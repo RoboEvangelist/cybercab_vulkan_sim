@@ -111,6 +111,7 @@ add_library(cybercab_perception SHARED
     src/perception/SoilDetector.cpp
     src/perception/BackboneRTDETR.cpp
     src/perception/ByteTrack.cpp
+    src/perception/HeadingEstimator.cpp
     src/perception/BEVFormer.cpp
     src/perception/OccupancyFlowNet.cpp
     src/perception/WorldModel.cpp
@@ -158,6 +159,7 @@ add_library(cybercab_planning SHARED
     src/planning/v15/AutoregressivePolicy.cpp
     src/perception/spatial/SpatialMetricsTracker.cpp
     src/perception/spatial/SpatialMetricsReport.cpp
+    src/perception/metrics/ModuleQualityEvaluator.cpp
 )
 target_link_libraries(cybercab_planning PUBLIC cybercab_perception)
 target_compile_options(cybercab_planning PRIVATE ${CYBERCAB_WARN_FLAGS} ${CYBERCAB_OPT_FLAGS})
@@ -246,6 +248,12 @@ add_executable(cybercab_tests
     tests/test_pipeline_contracts_and_crtp.cpp
     tests/test_pipeline_dropin_swaps.cpp
     tests/test_pipeline_cli_and_yaml_modes.cpp
+    tests/test_static_heading_stability.cpp
+    tests/test_module_quality_contracts_and_gates.cpp
+    tests/test_unit_math_photon_curve_registry.cpp
+    tests/test_unit_calibration_corrob_spatial_filters.cpp
+    tests/test_unit_heading_signal_kinematic_hash.cpp
+    tests/test_unit_safety_rss_guidance_sync.cpp
 )
 add_dependencies(cybercab_tests compile_shaders)
 target_link_libraries(cybercab_tests PRIVATE

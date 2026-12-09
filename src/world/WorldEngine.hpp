@@ -38,6 +38,27 @@ struct UnknownObstacleSpec {
   bool hazardStripe = true;
 };
 
+struct VisualVehiclePose {
+    Vec3 pos{};
+    float yaw = 0.0f;
+};
+
+struct VisualPedestrianPose {
+    float x = 0.0f;
+    float z = 0.0f;
+    float yaw = 0.0f;
+    float legAngle = 0.0f;
+    float armAngle = 0.0f;
+};
+
+struct VisualWorldPoseView {
+    const EgoState* ego = nullptr;
+    const VisualVehiclePose* vehicles = nullptr;
+    size_t vehicleCount = 0u;
+    const VisualPedestrianPose* pedestrians = nullptr;
+    size_t pedestrianCount = 0u;
+};
+
 class WorldEngine {
 public:
     static constexpr float kLoopHalfX = 56.0f;
@@ -71,6 +92,8 @@ public:
     static bool resolvePedestrianVsVehicleOBB(Pedestrian& ped, const OBB& vehObb, EgoState* egoIfVehicle);
 
     OBB getEgoWorldOBB() const;
+    static Mat4 egoWorldMatrixFor(const EgoState& ego) noexcept;
+    static Mat4 egoSprungWorldMatrixFor(const EgoState& ego) noexcept;
     Mat4 getEgoWorldMatrix() const;
     Mat4 getEgoSprungWorldMatrix() const;
     std::vector<OBB> allGroundTruthOBBs() const;
@@ -102,7 +125,8 @@ public:
     // Geometry mesh generators for Vulkan rendering
     void buildStaticWorldGeometry(std::vector<SceneVertex>& verts, std::vector<uint32_t>& indices) const;
     void appendDynamicGeometry(std::vector<SceneVertex>& verts, std::vector<uint32_t>& indices,
-                               bool fsdWireMode, bool includeEgo = true) const;
+                               bool fsdWireMode, bool includeEgo = true,
+                               const VisualWorldPoseView* visualPose = nullptr) const;
 
 private:
     const SimConfig& cfg_;

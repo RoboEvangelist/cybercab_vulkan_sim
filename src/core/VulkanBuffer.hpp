@@ -22,6 +22,8 @@ public:
                          VkBufferUsageFlags usage,
                          VkMemoryPropertyFlags preferredMemProps,
                          VkMemoryPropertyFlags fallbackMemProps);
+    void createDeviceUpload(const VulkanContext& ctx, VkDeviceSize size,
+                            VkBufferUsageFlags usage);
     void createHostReadback(const VulkanContext& ctx, VkDeviceSize size,
                             VkBufferUsageFlags usage);
     void destroy();
@@ -29,6 +31,7 @@ public:
     void upload(const void* data, VkDeviceSize bytes, VkDeviceSize offset = 0);
     void download(void* dst, VkDeviceSize bytes, VkDeviceSize offset = 0) const;
     void invalidateCache() const;
+    void invalidateCacheRange(VkDeviceSize offset, VkDeviceSize bytes) const;
     void flushCache() const;
 
     template <typename T>
@@ -45,6 +48,9 @@ public:
     void unmap();
     void* mappedData() const { return mapped_; }
     bool isHostCached() const { return (memProps_ & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0; }
+    bool isDeviceLocal() const noexcept {
+        return (memProps_ & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+    }
 
     VkBuffer handle() const { return buffer_; }
     VkDeviceSize size() const { return size_; }

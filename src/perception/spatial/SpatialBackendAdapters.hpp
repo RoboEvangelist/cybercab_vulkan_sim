@@ -32,6 +32,7 @@ public:
   bool usesVoxelGrid() const noexcept override { return useVoxelGrid_; }
   bool producesGaussians() const noexcept override { return true; }
   bool splatsToVoxels() const noexcept override { return false; }
+  bool sharesV15WorldModel() const noexcept override { return true; }
 
   void onReset() { model_.reset(); }
 

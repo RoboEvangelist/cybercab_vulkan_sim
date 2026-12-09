@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config/SimConfig.hpp"
+#include "perception/HeadingEstimator.hpp"
 #include "perception/PerceptionTypes.hpp"
 #include "world/WorldTypes.hpp"
 #include <array>
@@ -32,6 +33,7 @@ private:
         Vec3 lastDetPos{};
         int lastCamIndex = -1;
         float lastDt = 1.0f / 36.0f;
+        HeadingEstimatorState heading{};
     };
 
     struct HungarianWorkspace {

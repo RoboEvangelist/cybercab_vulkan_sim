@@ -6,6 +6,8 @@
 
 namespace cybercab {
 
+class VulkanBuffer;
+
 class VulkanImage {
 public:
     VulkanImage() = default;
@@ -27,6 +29,9 @@ public:
     void transitionLayoutImmediate(VkImageLayout newLayout);
 
     void uploadRGBA8(const uint8_t* pixels, uint32_t width, uint32_t height);
+    void recordUploadFromBuffer(VkCommandBuffer cmd,
+                                const VulkanBuffer& stagingBuf,
+                                uint32_t width, uint32_t height);
     std::vector<uint8_t> downloadRGBA8() const;
 
     VkImage handle() const { return image_; }

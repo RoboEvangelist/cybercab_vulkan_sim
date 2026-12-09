@@ -29,6 +29,9 @@ public:
 
     void copyCurrToPrev(VkCommandBuffer cmd) const;
     BevSummary readbackSummary() const;
+    BevSummary readbackSummaryAndHostView(
+      spatial::BevPillarHostView* outHostView) const;
+    bool hasHostPillars() const noexcept { return hostPillars_; }
 
     const VulkanBuffer& currBevFeatSSBO() const { return currBevFeatSSBO_; }
     const VulkanBuffer& currBevMetaSSBO() const { return currBevMetaSSBO_; }
@@ -54,6 +57,7 @@ private:
     int patchRows_ = 8;
 
     bool hasPrevEgo_ = false;
+    bool hostPillars_ = false;
     EgoState prevEgo_{};
 
     VulkanComputePipeline temporalPipe_;

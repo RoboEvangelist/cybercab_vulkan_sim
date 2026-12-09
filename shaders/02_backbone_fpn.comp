@@ -30,6 +30,10 @@ layout(push_constant) uniform BackbonePC {
   uint pad0;
 } pc;
 
+const float kCrosswalkHorizonOffsetV = 0.018;
+const float kCrosswalkStripeMinLuma  = 0.48;
+const float kCrosswalkStripeMaxSat   = 0.16;
+
 vec3 fetchCurr(uint cam, int x, int y) {
     const int cx = clamp(x, 0, int(pc.camWidth) - 1);
     const int cy = clamp(y, 0, int(pc.camHeight) - 1);
@@ -237,7 +241,13 @@ void main() {
                     const bool valley8 = ((maxBgL8 > 0.42 || symGround8) && dLumL8 < -0.032 && dLumR8 < -0.032);
                     const bool ridge4 = ((groundLuma && ((dLumL4 > 0.020 && dLumR4 > 0.020) || (dBluL4 > 0.028 && dBluR4 > 0.028)) && length(cL4 - cR4) < 0.24) || valley4);
                     const bool ridge8 = ((groundLuma && ((dLumL8 > 0.020 && dLumR8 > 0.020) || (dBluL8 > 0.028 && dBluR8 > 0.028)) && length(cL8 - cR8) < 0.24) || valley8);
-                    isPoleMatch = (ridge4 || ridge8);
+                    const bool crosswalkValley = !poleAbove &&
+                        (vFrac > camHorizV + kCrosswalkHorizonOffsetV) &&
+                        ((luma(cL4) > kCrosswalkStripeMinLuma && satOf(cL4) < kCrosswalkStripeMaxSat &&
+                          luma(cR4) > kCrosswalkStripeMinLuma && satOf(cR4) < kCrosswalkStripeMaxSat) ||
+                         (luma(cL8) > kCrosswalkStripeMinLuma && satOf(cL8) < kCrosswalkStripeMaxSat &&
+                          luma(cR8) > kCrosswalkStripeMinLuma && satOf(cR8) < kCrosswalkStripeMaxSat));
+                    isPoleMatch = !crosswalkValley && (ridge4 || ridge8);
                 }
             }
             bool isSpeedSignMatch = false;

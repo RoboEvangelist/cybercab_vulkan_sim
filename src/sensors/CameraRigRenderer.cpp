@@ -374,17 +374,18 @@ void CameraRigRenderer::uploadDynamicWorld(const WorldEngine& world, bool includ
     dynamicIndexCount_ = static_cast<uint32_t>(dynIndicesScratch_.size());
     if (dynVertsScratch_.empty() || dynIndicesScratch_.empty()) return;
 
+    constexpr VkDeviceSize kDynamicBufferGrowthFactor = 2;
     const VkDeviceSize vbBytes = dynVertsScratch_.size() * sizeof(SceneVertex);
     const VkDeviceSize ibBytes = dynIndicesScratch_.size() * sizeof(uint32_t);
     if (vbBytes > dynamicVBCapacity_) {
-        dynamicVBCapacity_ = vbBytes * 2;
-        dynamicVB_.create(*ctx_, dynamicVBCapacity_, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        dynamicVBCapacity_ = vbBytes * kDynamicBufferGrowthFactor;
+        dynamicVB_.createDeviceUpload(*ctx_, dynamicVBCapacity_,
+                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     }
     if (ibBytes > dynamicIBCapacity_) {
-        dynamicIBCapacity_ = ibBytes * 2;
-        dynamicIB_.create(*ctx_, dynamicIBCapacity_, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        dynamicIBCapacity_ = ibBytes * kDynamicBufferGrowthFactor;
+        dynamicIB_.createDeviceUpload(*ctx_, dynamicIBCapacity_,
+                                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     }
     dynamicVB_.upload(dynVertsScratch_.data(), vbBytes);
     dynamicIB_.upload(dynIndicesScratch_.data(), ibBytes);

@@ -1,4 +1,5 @@
 #include "planning/pipeline/QuinticRssPolicy.hpp"
+#include "perception/HeadingMath.hpp"
 #include "planning/QuinticRssSafety.hpp"
 #include "planning/SafetyCommon.hpp"
 #include "planning/sota/WorldModelGuidance.hpp"
@@ -8,6 +9,14 @@
 
 namespace cybercab::planning {
 namespace {
+
+constexpr float kPolicyYawFanScale = 0.35f;
+constexpr float kPolicyYawFanMaxRad = 0.45f;
+constexpr float kPolicyMinYawFanRad = 0.05f;
+constexpr float kPolicyVehHullMaxHalfLenM = 2.9f;
+constexpr float kPolicyVehHullSampleFrac = 0.60f;
+constexpr float kNegSampleSign = -1.0f;
+constexpr float kPosSampleSign = 1.0f;
 
 float quinticLateralOffset(float d0, float d1, float tNorm) {
   const float t = clampf(tNorm, 0.0f, 1.0f);
@@ -125,11 +134,21 @@ void QuinticRssPolicy::plan(const SimConfig& cfg, WorldEngine& world,
           const float predTz = tr.worldPos.z + tr.worldVel.z * std::min(2.0f, tPred);
           float dObs = std::hypot(wp.x - predTx, wp.z - predTz);
           if (tr.semantic == SemanticClass::Vehicle) {
-            const float hzSample = std::min(tr.halfExtents.z, 2.9f) * 0.60f;
-            const float sx = std::sin(tr.yaw), cz = std::cos(tr.yaw);
-            for (const float sign : {-1.0f, 1.0f}) {
-              dObs = std::min(dObs, std::hypot(wp.x - (predTx + sx * hzSample * sign),
-                                               wp.z - (predTz + cz * hzSample * sign)));
+            const float hzSample =
+              std::min(tr.halfExtents.z, kPolicyVehHullMaxHalfLenM) * kPolicyVehHullSampleFrac;
+            const float dYaw = headingUncertaintyAngleRad(
+              tr.yawSigmaRad, kPolicyYawFanScale, kPolicyYawFanMaxRad);
+            const float yawOffsets[kYawFanTripleSample] = {kZeroAngleRad, -dYaw, dYaw};
+            const int nYaw =
+              (dYaw > kPolicyMinYawFanRad) ? kYawFanTripleSample : kYawFanSingleSample;
+            for (int yi = kZeroIndex; yi < nYaw; ++yi) {
+              const float psi = tr.yaw + yawOffsets[yi];
+              const float sx = std::sin(psi);
+              const float cz = std::cos(psi);
+              for (const float sign : {kNegSampleSign, kPosSampleSign}) {
+                dObs = std::min(dObs, std::hypot(wp.x - (predTx + sx * hzSample * sign),
+                                                 wp.z - (predTz + cz * hzSample * sign)));
+              }
             }
           }
           const float safeRadius = ((tr.semantic == SemanticClass::Pedestrian) ? 2.15f : 1.75f) +

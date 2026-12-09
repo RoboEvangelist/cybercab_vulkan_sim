@@ -61,6 +61,19 @@ layout(push_constant) uniform BevSpatialPC {
     float maxY;
 } pc;
 
+const uint  kFirstSideCamIdx      = 3u;
+const uint  kFirstBpillarCamIdx   = 5u;
+const float kPoleSubCellOffset    = 0.30;
+const float kSidePoleRangeFarM    = 13.5;
+const float kSidePoleRangeNearM   = 10.5;
+const float kFrontPoleRangeFarM   = 18.0;
+const float kFrontPoleRangeNearM  = 15.8;
+const float kBpillarPoleHitThresh = 0.28;
+const float kFrontPoleHitThresh   = 0.16;
+const float kMinPolePatchWeight   = 0.30;
+const float kMinPoleRangeGate     = 0.05;
+const int   kMinParallaxCamGroups = 2;
+
 vec4 sampleEncMem(uint cam, float uNorm, float vNorm, uint slot) {
     float fx = clamp(uNorm * float(pc.featW) - 0.5, 0.0, float(pc.featW - 1u));
     float fy = clamp(vNorm * float(pc.featH) - 0.5, 0.0, float(pc.featH - 1u));
@@ -146,15 +159,21 @@ void main() {
                 vec4 m3 = sampleEncMem(c, uNorm, vNorm, 3u);
 
                 float poleResp = m2.w;
-                if (c < 5u) {
-                    float duCell = 0.30 / float(pc.featW);
+                if (c < kFirstBpillarCamIdx) {
+                    float duCell = kPoleSubCellOffset / float(pc.featW);
                     poleResp = max(poleResp, max(sampleEncMem(c, clamp(uNorm - duCell, 0.01, 0.99), vNorm, 2u).w,
                                                  sampleEncMem(c, clamp(uNorm + duCell, 0.01, 0.99), vNorm, 2u).w));
                 }
-                float poleRangeGate = (c >= 5u) ? smoothstep(13.5, 10.5, pCam.z) : smoothstep(18.0, 15.8, pCam.z);
-                float poleHitThresh = (c >= 5u) ? 0.28 : 0.16;
-                if (wPatch > 0.30 && poleResp > poleHitThresh && poleRangeGate > 0.05) {
-                    uint grpBit = (c < 3u) ? 1u : (1u << (c - 2u));
+                float poleRangeGate = (c >= kFirstSideCamIdx)
+                    ? smoothstep(kSidePoleRangeFarM, kSidePoleRangeNearM, pCam.z)
+                    : smoothstep(kFrontPoleRangeFarM, kFrontPoleRangeNearM, pCam.z);
+                float poleHitThresh = (c >= kFirstBpillarCamIdx)
+                    ? kBpillarPoleHitThresh
+                    : kFrontPoleHitThresh;
+                if (wPatch > kMinPolePatchWeight &&
+                    poleResp > poleHitThresh &&
+                    poleRangeGate > kMinPoleRangeGate) {
+                    uint grpBit = (c < kFirstSideCamIdx) ? 1u : (1u << (c - (kFirstSideCamIdx - 1u)));
                     hitGroupsMask |= grpBit;
                 }
 
@@ -175,7 +194,7 @@ void main() {
                 if (zi == 1) camHits += wPatch;
             }
 
-            const float poleParallaxGate = (bitCount(hitGroupsMask) >= 2) ? 1.0 : 0.0;
+            const float poleParallaxGate = (bitCount(hitGroupsMask) >= kMinParallaxCamGroups) ? 1.0 : 0.0;
             for (uint c = 0u; c < 8u; ++c) {
                 if (!camValid[c]) continue;
                 float attnW = camAttnW[c];

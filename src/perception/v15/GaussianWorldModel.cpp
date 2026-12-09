@@ -1,6 +1,7 @@
 #include "perception/v15/GaussianWorldModel.hpp"
 #include "perception/BEVFormer.hpp"
 #include "perception/GaussianSpatialFilter.hpp"
+#include "perception/HeadingMath.hpp"
 #include "perception/sota/Gaussian3DTypes.hpp"
 
 #include <algorithm>
@@ -19,6 +20,27 @@ constexpr float kMinGaussianAxisM = 0.15f;
 constexpr float kMahalanobisSqCutoff = 18.0f;
 constexpr float kGaussianExpHalf = -0.5f;
 constexpr float kMaxGaussianOccProb = 0.999f;
+constexpr float kNearVruBoostRangeM = 16.0f;
+constexpr int kVehicleTrackCellHalo = 3;
+constexpr int kPedTrackCellHalo = 1;
+constexpr int kStaticCurbCellHalo = 1;
+constexpr float kElevatedStaticRayFilterMinYM = 1.35f;
+constexpr float kVehicleTrackStaticClearRadiusM = 4.5f;
+constexpr float kWorldModelMinVoxelSeedConf = 0.50f;
+constexpr float kTrackGaussianMinCenterYM = 0.55f;
+constexpr float kTrackGaussianMinScaleXZM = 0.35f;
+constexpr float kTrackGaussianMinScaleYM = 0.50f;
+constexpr float kTrackGaussianScoreGain = 0.92f;
+constexpr float kTrackGaussianMinOpacity = 0.35f;
+constexpr float kTrackGaussianMaxOpacity = 0.98f;
+constexpr float kTrackGaussianDynFlag = 1.0f;
+constexpr float kZeroBoost = 0.0f;
+constexpr float kPedGaussianColorR = 0.18f;
+constexpr float kPedGaussianColorG = 0.92f;
+constexpr float kPedGaussianColorB = 0.42f;
+constexpr float kVehGaussianColorR = 0.95f;
+constexpr float kVehGaussianColorG = 0.28f;
+constexpr float kVehGaussianColorB = 0.16f;
 
 bool isValidSplatGaussian(const Gaussian3DGpu& g) {
     return std::isfinite(g.meanOpacity.x) && std::isfinite(g.meanOpacity.y) &&
@@ -285,27 +307,40 @@ void GaussianWorldModel::updateFromPerception(
 
   for (const auto& tr : out.tracks) {
     if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
-    if (tr.state == TrackState::Removed ||
-        (tr.state == TrackState::Lost && tr.timeSinceUpdateSec > 0.65f &&
-         tr.posSigmaM > 1.50f) ||
-        isUnconfirmedOffRoadVehicleTrack(isoFromW, tr)) {
+    if (shouldSkipTrackForGaussian(isoFromW, tr)) {
       continue;
     }
     const bool isPed = (tr.semantic == SemanticClass::Pedestrian);
-    const float nearB = (isPed && std::hypot(tr.worldPos.x - ego.pos.x, tr.worldPos.z - ego.pos.z) < 16.0f)
-      ? vruBoost : 0.0f;
+    const float nearB =
+      (isPed &&
+       std::hypot(tr.worldPos.x - ego.pos.x, tr.worldPos.z - ego.pos.z) < kNearVruBoostRangeM)
+      ? vruBoost : kZeroBoost;
+    float scaleX = std::max(kTrackGaussianMinScaleXZM, tr.halfExtents.x);
+    float scaleZ = std::max(kTrackGaussianMinScaleXZM, tr.halfExtents.z);
+    if (tr.semantic == SemanticClass::Vehicle) {
+      const MarginalizedHalfExtents marg = marginalizeHalfExtentsByYawSigma(
+        scaleX, scaleZ, tr.yawSigmaRad,
+        kGaussianYawUncertScale, kGaussianYawUncertMaxSigRad);
+      scaleX = marg.hx;
+      scaleZ = marg.hz;
+    }
+    const Vec4 colorConf = isPed
+      ? Vec4{kPedGaussianColorR, kPedGaussianColorG, kPedGaussianColorB, tr.score}
+      : Vec4{kVehGaussianColorR, kVehGaussianColorG, kVehGaussianColorB, tr.score};
     gaussians_.push_back({
-      {tr.worldPos.x, std::max(0.55f, tr.halfExtents.y), tr.worldPos.z,
-       clampf(tr.score * 0.92f + nearB, 0.35f, 0.98f)},
-      {std::max(0.35f, tr.halfExtents.x), std::max(0.50f, tr.halfExtents.y),
-       std::max(0.35f, tr.halfExtents.z), static_cast<float>(static_cast<int>(tr.semantic))},
-      {tr.worldVel.x, tr.worldVel.z, tr.yaw, 1.0f},
-      isPed ? Vec4{0.18f, 0.92f, 0.42f, tr.score} : Vec4{0.95f, 0.28f, 0.16f, tr.score}});
+      {tr.worldPos.x, std::max(kTrackGaussianMinCenterYM, tr.halfExtents.y), tr.worldPos.z,
+       clampf(tr.score * kTrackGaussianScoreGain + nearB,
+              kTrackGaussianMinOpacity, kTrackGaussianMaxOpacity)},
+      {scaleX, std::max(kTrackGaussianMinScaleYM, tr.halfExtents.y),
+       scaleZ, static_cast<float>(static_cast<int>(tr.semantic))},
+      {tr.worldVel.x, tr.worldVel.z, tr.yaw, kTrackGaussianDynFlag},
+      colorConf});
     if (nx > 0 && ny > 0 && dx > 1e-4f && dy > 1e-4f) {
       const Vec3 tIso = isoFromW.transformPoint(tr.worldPos);
       const int ix = static_cast<int>(std::floor((tIso.x - cfg.bevMinX) / dx));
       const int iy = static_cast<int>(std::floor((tIso.y - cfg.bevMinY) / dy));
-      const int trHalo = (tr.semantic == SemanticClass::Vehicle) ? 3 : 1;
+      const int trHalo =
+        (tr.semantic == SemanticClass::Vehicle) ? kVehicleTrackCellHalo : kPedTrackCellHalo;
       coveredCells.markCell(ix, iy, nx, ny, trHalo);
     }
   }
@@ -321,8 +356,11 @@ void GaussianWorldModel::updateFromPerception(
   for (const auto& v : seeds) {
     if (static_cast<int>(gaussians_.size()) >= kMaxGaussians) break;
     if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) continue;
+    const bool filterStaticNearVeh =
+      (structureSeeds != nullptr || v.wy > kElevatedStaticRayFilterMinYM) &&
+      v.sem == SemanticClass::Static;
     bool isRaySmear = false;
-    if (structureSeeds != nullptr && v.sem == SemanticClass::Static) {
+    if (filterStaticNearVeh) {
       ActiveVoxel asVeh = v;
       asVeh.sem = SemanticClass::Vehicle;
       isRaySmear = vehRayFilter.isVehicleRaySmear(asVeh);
@@ -330,9 +368,10 @@ void GaussianWorldModel::updateFromPerception(
     if (signFilter.isRadialSignBleed(v) ||
         groundCols.isDetachedHighStatic(cfg, nx, ny, v) ||
         isRaySmear ||
-        (structureSeeds != nullptr && v.sem == SemanticClass::Static &&
-         nearConfirmedVehicleTrackXZ(out.tracks, v.wx, v.wz, 4.5f)) ||
-        !shouldSeedVoxelForGaussian(v, 0.50f)) {
+        (filterStaticNearVeh &&
+         nearConfirmedVehicleTrackXZ(
+           out.tracks, v.wx, v.wz, kVehicleTrackStaticClearRadiusM)) ||
+        !shouldSeedVoxelForGaussian(v, kWorldModelMinVoxelSeedConf)) {
       continue;
     }
     const int ix = (nx > 0 && dx > 1e-4f)
@@ -340,7 +379,9 @@ void GaussianWorldModel::updateFromPerception(
     const int iy = (ny > 0 && dy > 1e-4f)
       ? static_cast<int>(std::floor((v.egoY - cfg.bevMinY) / dy)) : -1;
     if (coveredCells.hasSupport(ix, iy, nx, ny)) continue;
-    const int halo = (v.sem == SemanticClass::Static || v.sem == SemanticClass::Curb) ? 1 : 0;
+    const int halo =
+      (v.sem == SemanticClass::Static || v.sem == SemanticClass::Curb)
+      ? kStaticCurbCellHalo : 0;
     coveredCells.markCell(ix, iy, nx, ny, halo);
 
     const float h = std::max(0.55f, v.wy);

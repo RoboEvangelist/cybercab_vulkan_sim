@@ -16,6 +16,49 @@ namespace {
 
 using GaussianEmptySpaceGpuTest = testutil::SharedGpuMetricsTest;
 
+constexpr float kMaxInitDistM = 999.0f;
+constexpr int kMaxSemanticClassIdx = 7;
+constexpr float kNominalRoadEdgeRadiusM = 4.6f;
+
+constexpr float kUnitBaseMinConf = 0.25f;
+constexpr float kWeakSignTestConf = 0.45f;
+constexpr float kStrongSignTestConf = 0.60f;
+constexpr int kSingleCamCount = 1;
+constexpr int kMultiCamCount = 2;
+constexpr int kLostGhostHits = 3;
+constexpr float kLostGhostAgeSec = 0.15f;
+constexpr float kNominalTrackPosSigmaM = 0.70f;
+constexpr int kCorridorLostHits = 8;
+constexpr float kCorridorLostAgeSec = 0.45f;
+constexpr float kCorridorLostPosSigmaM = 0.80f;
+constexpr float kOutsideCorridorPosXM = 42.0f;
+constexpr float kOutsideCorridorPosYM = 1.5f;
+constexpr int kOutsideCorridorHits = 12;
+constexpr float kOutsideCorridorRetainedAgeSec = 0.20f;
+constexpr float kOutsideCorridorExpiredAgeSec = 0.35f;
+constexpr int kLostPedHits = 4;
+constexpr float kLostPedAgeSec = 0.25f;
+constexpr float kFarHorizonPosXM = 60.0f;
+constexpr float kGhostTrackCenterYM = 0.7f;
+constexpr float kNearZeroVelMps = 0.1f;
+constexpr float kOffRoadBldgPosXM = 10.0f;
+constexpr float kOffRoadBldgPosZM = -11.0f;
+constexpr float kOffRoadDriftVelXMps = 0.2f;
+constexpr int kZeroAllocLoopIters = 100;
+constexpr int kExpectedZeroAllocSink = 600;
+
+constexpr int kClosedLoopSteps = 150;
+constexpr int kEarlyEvalStep = 30;
+constexpr int kLateEvalStep = 150;
+constexpr float kInGtMaxDistM = 2.5f;
+constexpr float kEmptyGrayGoldMinDistM = 4.0f;
+constexpr float kEmptyVehicleMinDistM = 6.5f;
+constexpr int kMaxFrameGaussians = 260;
+constexpr double kMinInGtFraction = 0.80;
+constexpr int kMaxFrameEmptyGrayGold = 10;
+constexpr int kMaxTotalEmptySigns150 = 30;
+constexpr int kMaxTotalEmptyVehicles150 = 40;
+
 long currentHeapUsedBytes() {
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
   return static_cast<long>(::mallinfo2().uordblks);
@@ -37,17 +80,19 @@ float distToObbXZ(const OBB& b, float x, float z) {
 float minDistToGtGeometryXZ(const WorldEngine& world,
                             const std::vector<OBB>& allGt,
                             const V15Gaussian3D& g) {
-  float minD = 999.0f;
+  float minD = kMaxInitDistM;
   const float gx = g.meanOpacity.x;
   const float gz = g.meanOpacity.z;
   for (const auto& b : allGt) {
     minD = std::min(minD, distToObbXZ(b, gx, gz));
   }
-  const int sem = std::clamp(static_cast<int>(std::lround(g.scaleSem.w)), 0, 7);
+  const int sem = std::clamp(
+    static_cast<int>(std::lround(g.scaleSem.w)), 0, kMaxSemanticClassIdx);
   if (sem == static_cast<int>(SemanticClass::Curb)) {
     const float u = world.findClosestLoopU({gx, 0.0f, gz});
     const Vec3 cPt = world.centerline().getPointAt(u);
-    const float edgeDist = std::abs(std::hypot(gx - cPt.x, gz - cPt.z) - 4.6f);
+    const float edgeDist =
+      std::abs(std::hypot(gx - cPt.x, gz - cPt.z) - kNominalRoadEdgeRadiusM);
     minD = std::min(minD, edgeDist);
   }
   return minD;
@@ -179,9 +224,64 @@ TEST(GaussianSpatialFilterUnitTest,
   EXPECT_FALSE(vehRays.isVehicleRaySmear(fgSign));
   EXPECT_FALSE(shouldSeedVoxelForGaussian(vehOffRoad, 0.25f));
 
+  ActiveVoxel weakSign = fgSign;
+  weakSign.confidence = kWeakSignTestConf;
+  ActiveVoxel strongSign = fgSign;
+  strongSign.confidence = kStrongSignTestConf;
+  EXPECT_FALSE(shouldSeedVoxelForGaussian(weakSign, kUnitBaseMinConf));
+  EXPECT_TRUE(shouldSeedVoxelForGaussian(strongSign, kUnitBaseMinConf));
+
+  const Mat4 isoFromW = BEVFormer::worldFromIsoEgo(ego).inverseRigid();
+  Track3D lostGhost = truck;
+  lostGhost.state = TrackState::Lost;
+  lostGhost.corroboratingCamCount = kSingleCamCount;
+  lostGhost.hits = kLostGhostHits;
+  lostGhost.timeSinceUpdateSec = kLostGhostAgeSec;
+  lostGhost.posSigmaM = kNominalTrackPosSigmaM;
+  EXPECT_TRUE(shouldSkipTrackForGaussian(isoFromW, lostGhost));
+
+  Track3D lostCorrob = lostGhost;
+  lostCorrob.corroboratingCamCount = kMultiCamCount;
+  lostCorrob.hits = kCorridorLostHits;
+  lostCorrob.timeSinceUpdateSec = kCorridorLostAgeSec;
+  lostCorrob.posSigmaM = kCorridorLostPosSigmaM;
+  EXPECT_FALSE(shouldSkipTrackForGaussian(isoFromW, lostCorrob));
+
+  Track3D lostOutsideCorrob = lostCorrob;
+  lostOutsideCorrob.worldPos = {kOutsideCorridorPosXM, kOutsideCorridorPosYM, 0.0f};
+  lostOutsideCorrob.hits = kOutsideCorridorHits;
+  lostOutsideCorrob.timeSinceUpdateSec = kOutsideCorridorRetainedAgeSec;
+  EXPECT_FALSE(shouldSkipTrackForGaussian(isoFromW, lostOutsideCorrob));
+  lostOutsideCorrob.timeSinceUpdateSec = kOutsideCorridorExpiredAgeSec;
+  EXPECT_TRUE(shouldSkipTrackForGaussian(isoFromW, lostOutsideCorrob));
+
+  Track3D lostPed = lostGhost;
+  lostPed.semantic = SemanticClass::Pedestrian;
+  lostPed.corroboratingCamCount = kSingleCamCount;
+  lostPed.hits = kLostPedHits;
+  lostPed.timeSinceUpdateSec = kLostPedAgeSec;
+  lostPed.posSigmaM = kNominalTrackPosSigmaM;
+  EXPECT_FALSE(shouldSkipTrackForGaussian(isoFromW, lostPed));
+
+  Track3D farHorizonGhost = truck;
+  farHorizonGhost.state = TrackState::Tracked;
+  farHorizonGhost.corroboratingCamCount = kMultiCamCount;
+  farHorizonGhost.hits = kLostPedHits;
+  farHorizonGhost.worldPos = {kFarHorizonPosXM, kGhostTrackCenterYM, 0.0f};
+  farHorizonGhost.worldVel = {kNearZeroVelMps, 0.0f, kNearZeroVelMps};
+  EXPECT_TRUE(shouldSkipTrackForGaussian(isoFromW, farHorizonGhost));
+
+  Track3D offRoadBldgGhost = truck;
+  offRoadBldgGhost.state = TrackState::Tracked;
+  offRoadBldgGhost.corroboratingCamCount = kSingleCamCount;
+  offRoadBldgGhost.hits = kLostGhostHits;
+  offRoadBldgGhost.worldPos = {kOffRoadBldgPosXM, kGhostTrackCenterYM, kOffRoadBldgPosZM};
+  offRoadBldgGhost.worldVel = {kOffRoadDriftVelXMps, 0.0f, kNearZeroVelMps};
+  EXPECT_TRUE(shouldSkipTrackForGaussian(isoFromW, offRoadBldgGhost));
+
   const long heapBefore = currentHeapUsedBytes();
   int sink = 0;
-  for (int i = 0; i < 100; ++i) {
+  for (int i = 0; i < kZeroAllocLoopIters; ++i) {
     signFilter.build(vox);
     groundCols.build(cfg, nx, ny, vox);
     vehRays.build(ego, tracks);
@@ -189,12 +289,13 @@ TEST(GaussianSpatialFilterUnitTest,
       cfg, nx, ny, ego, vox, nullptr, tracks, signFilter);
     sink += mask.hasSupport(occIx, occIy, nx, ny) ? 1 : 0;
     sink += signFilter.isRadialSignBleed(bleedFar) ? 1 : 0;
-    sink += shouldSeedVoxelForGaussian(onRoadWeak, 0.25f) ? 1 : 0;
+    sink += shouldSeedVoxelForGaussian(onRoadWeak, kUnitBaseMinConf) ? 1 : 0;
     sink += groundCols.isDetachedHighStatic(cfg, nx, ny, detachedSkyTop) ? 1 : 0;
     sink += vehRays.isVehicleRaySmear(vehRayBg) ? 1 : 0;
+    sink += shouldSkipTrackForGaussian(isoFromW, lostGhost) ? 1 : 0;
   }
   const long heapAfter = currentHeapUsedBytes();
-  EXPECT_EQ(sink, 500);
+  EXPECT_EQ(sink, kExpectedZeroAllocSink);
   EXPECT_EQ(heapAfter - heapBefore, 0L);
 }
 
@@ -228,26 +329,42 @@ TEST_F(GaussianEmptySpaceGpuTest,
     PerceptionFrameOutput out{};
     PlannerCommand cmd{};
     const float dt = 1.0f / cfg.controlHz;
+    int emptySign150 = 0;
+    int emptyVeh150 = 0;
 
-    for (int s = 1; s <= 150; ++s) {
+    for (int s = 1; s <= kClosedLoopSteps; ++s) {
       pipe.runCamerasAndFrame(
         s_ctx, rig, world, static_cast<float>(s) * dt, dt, true, out, nullptr);
       planner.plan(world, out, cmd);
       ASSERT_FALSE(world.lastContact().occurred)
         << m.pipeVer << "+" << m.spatialRep << " step=" << s;
 
-      if (s == 30 || s == 150) {
-        const std::vector<OBB> allGt = world.allGroundTruthOBBs();
+      const std::vector<OBB> allGt = world.allGroundTruthOBBs();
+      for (const auto& g : out.v15Gaussians) {
+        const int sem = std::clamp(
+          static_cast<int>(std::lround(g.scaleSem.w)), 0, kMaxSemanticClassIdx);
+        if (sem == static_cast<int>(SemanticClass::SignalSign)) {
+          if (minDistToGtGeometryXZ(world, allGt, g) > kEmptyGrayGoldMinDistM) {
+            ++emptySign150;
+          }
+        } else if (sem == static_cast<int>(SemanticClass::Vehicle)) {
+          if (minDistToGtGeometryXZ(world, allGt, g) > kEmptyVehicleMinDistM) {
+            ++emptyVeh150;
+          }
+        }
+      }
+
+      if (s == kEarlyEvalStep || s == kLateEvalStep) {
         const int tot = static_cast<int>(out.v15Gaussians.size());
         int inGt = 0;
         int emptyGrayGold = 0;
         for (const auto& g : out.v15Gaussians) {
           const float d = minDistToGtGeometryXZ(world, allGt, g);
-          if (d <= 2.5f) {
+          if (d <= kInGtMaxDistM) {
             ++inGt;
-          } else if (d > 4.0f) {
-            const int sem =
-              std::clamp(static_cast<int>(std::lround(g.scaleSem.w)), 0, 7);
+          } else if (d > kEmptyGrayGoldMinDistM) {
+            const int sem = std::clamp(
+              static_cast<int>(std::lround(g.scaleSem.w)), 0, kMaxSemanticClassIdx);
             if (sem == static_cast<int>(SemanticClass::Static) ||
                 sem == static_cast<int>(SemanticClass::SignalSign)) {
               ++emptyGrayGold;
@@ -260,15 +377,21 @@ TEST_F(GaussianEmptySpaceGpuTest,
           "[GAUSS_PLACE] %s+%s step=%d total=%d inGT(<=2.5m)=%d (%.1f%%) emptyGrayGold(>4m)=%d\n",
           m.pipeVer, m.spatialRep, s, tot, inGt, gtFrac * 100.0, emptyGrayGold);
         EXPECT_GT(tot, 0) << m.pipeVer << "+" << m.spatialRep << " step=" << s;
-        EXPECT_LT(tot, 260) << m.pipeVer << "+" << m.spatialRep << " step=" << s;
-        EXPECT_GE(gtFrac, 0.80) << m.pipeVer << "+" << m.spatialRep << " step=" << s;
-        EXPECT_LE(emptyGrayGold, 10)
+        EXPECT_LT(tot, kMaxFrameGaussians) << m.pipeVer << "+" << m.spatialRep << " step=" << s;
+        EXPECT_GE(gtFrac, kMinInGtFraction) << m.pipeVer << "+" << m.spatialRep << " step=" << s;
+        EXPECT_LE(emptyGrayGold, kMaxFrameEmptyGrayGold)
           << m.pipeVer << "+" << m.spatialRep << " step=" << s;
       }
 
       world.stepAgents(dt);
       world.stepEgoAndPhysics(dt, cmd, {});
     }
+
+    std::printf(
+      "[GAUSS_HALLUC_150] %s+%s emptySign(>4m)=%d emptyVeh(>6.5m)=%d\n",
+      m.pipeVer, m.spatialRep, emptySign150, emptyVeh150);
+    EXPECT_LE(emptySign150, kMaxTotalEmptySigns150) << m.pipeVer << "+" << m.spatialRep;
+    EXPECT_LE(emptyVeh150, kMaxTotalEmptyVehicles150) << m.pipeVer << "+" << m.spatialRep;
 
     pipe.destroy();
     rig.destroy();

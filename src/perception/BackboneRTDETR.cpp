@@ -1,4 +1,5 @@
 #include "perception/BackboneRTDETR.hpp"
+#include "perception/HeadingEstimator.hpp"
 #include "perception/MultiCamCorroboration.hpp"
 #include "core/VulkanUtils.hpp"
 
@@ -554,6 +555,10 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
             // Epistemic + Jacobian depth uncertainty propagation
             const float rangeUncert = (tEst * tEst / (cm.intr.fy * hPx)) * 2.5f + d.boxSigma * 0.8f;
 
+            const ShapeAxisObservation shapeObs =
+              HeadingEstimator::estimateShapeAxisFromDet2D(
+                d, spec.hfovDeg, cm.intr, cm.camFromWorld, wp, he, ego.yaw);
+
             Detection3D d3;
             d3.camIndex = c;
             d3.semantic = d.semantic;
@@ -561,7 +566,11 @@ void BackboneRTDETR::decodeAndLift3D(const SimConfig& cfg,
             d3.worldPos = wp;
             d3.egoPos = egoP;
             d3.halfExtents = he;
-            d3.yaw = ego.yaw;
+            d3.yaw = shapeObs.valid ? shapeObs.axisYaw : ego.yaw;
+            d3.yawSigmaRad =
+              shapeObs.valid ? shapeObs.yawSigmaRad : kUnobservableYawSigmaRad;
+            d3.shapeAxisConf =
+              shapeObs.valid ? shapeObs.confidence : kZeroShapeAxisConf;
             d3.rangeM = tEst;
             d3.camWeight = d.camPatchWeight;
             d3.epistemicSigma = clampf(rangeUncert, 0.15f, 8.0f);

@@ -33,6 +33,8 @@ public:
                         std::vector<ActiveVoxel>& outObserved,
                         std::vector<ActiveVoxel>& outShadows) const;
 
+    static bool shouldEmitReadbackVoxel(SemanticClass sem, float conf) noexcept;
+
     const VulkanBuffer& voxelStateSSBO() const { return voxelStateSSBO_; }
     const VulkanBuffer& voxelUncertSSBO() const { return voxelUncertSSBO_; }
     const VulkanBuffer& trackPriorsSSBO() const { return trackPriorsSSBO_; }

@@ -14,6 +14,10 @@
 
 namespace cybercab::pipeline {
 
+inline constexpr float kMinUnitScore = 0.0f;
+inline constexpr float kMaxUnitScore = 1.0f;
+inline constexpr float kMinYawSigmaRad = 0.0f;
+
 inline bool isFiniteVec3(const Vec3& v) noexcept {
   return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
@@ -39,6 +43,9 @@ inline bool isValidDetection3D(const Detection3D& d) noexcept {
          isFiniteVec3(d.worldPos) && isFiniteVec3(d.egoPos) &&
          isValidHalfExtents(d.halfExtents) &&
          std::isfinite(d.yaw) &&
+         std::isfinite(d.yawSigmaRad) && d.yawSigmaRad >= kMinYawSigmaRad &&
+         std::isfinite(d.shapeAxisConf) &&
+         d.shapeAxisConf >= kMinUnitScore && d.shapeAxisConf <= kMaxUnitScore &&
          std::isfinite(d.rangeM) && d.rangeM >= 0.0f &&
          std::isfinite(d.score) && d.score > 0.0f && d.score <= 1.0f &&
          std::isfinite(d.camWeight) &&
@@ -50,6 +57,7 @@ inline bool isValidTrack3D(const Track3D& t) noexcept {
          isFiniteVec3(t.worldPos) && isFiniteVec3(t.worldVel) &&
          isFiniteVec3(t.egoPos) && isValidHalfExtents(t.halfExtents) &&
          std::isfinite(t.yaw) &&
+         std::isfinite(t.yawSigmaRad) && t.yawSigmaRad >= kMinYawSigmaRad &&
          std::isfinite(t.score) && t.score > 0.0f && t.score <= 1.0f &&
          std::isfinite(t.posSigmaM) && t.posSigmaM >= 0.0f;
 }

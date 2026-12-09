@@ -9,6 +9,13 @@
 namespace cybercab {
 
 namespace {
+constexpr VkDeviceSize kRgbaBytesPerPixel = 4u;
+constexpr uint32_t kBaseMipLevel = 0u;
+constexpr uint32_t kBaseArrayLayer = 0u;
+constexpr uint32_t kSingleLayerCount = 1u;
+constexpr uint32_t kSingleImageDepth = 1u;
+constexpr uint32_t kSingleCopyRegionCount = 1u;
+
 // IEEE 754 binary16 -> binary32 (handles zero, subnormal, inf/nan).
 float halfToFloat(uint16_t h) {
     const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
@@ -211,22 +218,36 @@ void VulkanImage::transitionLayoutImmediate(VkImageLayout newLayout) {
     currentLayout_ = newLayout;
 }
 
-void VulkanImage::uploadRGBA8(const uint8_t* pixels, uint32_t width, uint32_t height) {
-    VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * 4;
-    VulkanBuffer staging;
-    staging.create(*ctx_, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    staging.upload(pixels, size);
+void VulkanImage::recordUploadFromBuffer(VkCommandBuffer cmd,
+                                         const VulkanBuffer& stagingBuf,
+                                         uint32_t width, uint32_t height) {
+  cmdTransitionLayout(
+    cmd, image_, aspect_, currentLayout_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {
+    aspect_, kBaseMipLevel, kBaseArrayLayer, kSingleLayerCount};
+  region.imageExtent = {width, height, kSingleImageDepth};
+  vkCmdCopyBufferToImage(
+    cmd, stagingBuf.handle(), image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    kSingleCopyRegionCount, &region);
+  cmdTransitionLayout(
+    cmd, image_, aspect_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  currentLayout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
 
-    VkCommandBuffer cmd = ctx_->beginSingleTimeCommands();
-    cmdTransitionLayout(cmd, image_, aspect_, currentLayout_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {aspect_, 0, 0, 1};
-    region.imageExtent = {width, height, 1};
-    vkCmdCopyBufferToImage(cmd, staging.handle(), image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    cmdTransitionLayout(cmd, image_, aspect_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ctx_->endSingleTimeCommands(cmd);
-    currentLayout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+void VulkanImage::uploadRGBA8(const uint8_t* pixels, uint32_t width, uint32_t height) {
+  const VkDeviceSize size =
+    static_cast<VkDeviceSize>(width) * height * kRgbaBytesPerPixel;
+  VulkanBuffer staging;
+  staging.create(
+    *ctx_, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  staging.upload(pixels, size);
+
+  VkCommandBuffer cmd = ctx_->beginSingleTimeCommands();
+  recordUploadFromBuffer(cmd, staging, width, height);
+  ctx_->endSingleTimeCommands(cmd);
 }
 
 std::vector<uint8_t> VulkanImage::downloadRGBA8() const {

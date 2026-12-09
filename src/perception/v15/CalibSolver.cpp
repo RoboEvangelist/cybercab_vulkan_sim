@@ -109,6 +109,11 @@ void EdgeNormalWorkspace::reserve(int numCams, size_t maxObs) {
 void extractEdgeNormals(const SimConfig& cfg, int camW, int camH, const std::vector<CalibRayObs>& obs,
                         float priorPitchRad, float priorRollRad, EdgeNormalWorkspace& ws,
                         std::vector<Vec4>& out, bool allowTileFallback) {
+  constexpr float kMaxObsCyFrac = 0.85f;
+  constexpr float kVertChainGxRatio = 1.8f;
+  constexpr float kMaxTileMagClamp = 2.0f;
+  constexpr size_t kMinEqsForChainOnly = 4u;
+
   out.clear();
   const int nCams = std::min(EdgeNormalWorkspace::kMaxCams, static_cast<int>(cfg.cameras.size()));
   if (nCams == 0 || camW <= 0 || camH <= 0) return;
@@ -121,7 +126,7 @@ void extractEdgeNormals(const SimConfig& cfg, int camW, int camH, const std::vec
   ws.tilePlanes.clear();
   for (const auto& o : obs) {
     if (o.camIdx < 0 || o.camIdx >= nCams || o.coherence < kMinCoher || o.sumMag < kMinTileMag) continue;
-    if (o.cyPx > 0.85f * static_cast<float>(camH)) continue;
+    if (o.cyPx > kMaxObsCyFrac * static_cast<float>(camH)) continue;
     const auto ci = static_cast<size_t>(o.camIdx);
     const auto& spec = cfg.cameras[ci];
     const auto& intr = ws.intrs[ci];
@@ -130,19 +135,21 @@ void extractEdgeNormals(const SimConfig& cfg, int camW, int camH, const std::vec
     if (!insideValidOptics(spec, intr, o.cxPx, o.cyPx, xu)) continue;
     const Vec3 rCam = Vec3{xu.x, xu.y, 1.0f}.normalized();
     if (ws.rVeh[ci].transformVector(rCam).dot(uPrior) < kMinElevSin) continue;
-    if (std::abs(o.sumGx) >= 1.8f * std::abs(o.sumGy)) {
-      ws.byCam[ci].push_back({o.cxPx, o.cyPx, o.sumGx, std::min(o.sumMag, 2.0f) * o.coherence, rCam});
+    if (std::abs(o.sumGx) >= kVertChainGxRatio * std::abs(o.sumGy)) {
+      ws.byCam[ci].push_back({o.cxPx, o.cyPx, o.sumGx, std::min(o.sumMag, kMaxTileMagClamp) * o.coherence, rCam});
     }
-    const Vec3 nLoc = ws.rVeh[ci].transformVector(tileEdgeNormalCam(intr, spec.distortion, xu, o.sumGx, o.sumGy));
-    if (std::abs(nLoc.dot(uPrior)) <= kMaxVertDot) {
-      ws.tilePlanes.push_back({nLoc.x, nLoc.y, nLoc.z, std::min(o.sumMag, 2.0f) * o.coherence * o.coherence * o.coherence});
+    if (allowTileFallback) {
+      const Vec3 nLoc = ws.rVeh[ci].transformVector(tileEdgeNormalCam(intr, spec.distortion, xu, o.sumGx, o.sumGy));
+      if (std::abs(nLoc.dot(uPrior)) <= kMaxVertDot) {
+        ws.tilePlanes.push_back({nLoc.x, nLoc.y, nLoc.z, std::min(o.sumMag, kMaxTileMagClamp) * o.coherence * o.coherence * o.coherence});
+      }
     }
   }
   for (int c = 0; c < nCams; ++c) {
     appendChainPlanes(ws.byCam[static_cast<size_t>(c)], ws.intrs[static_cast<size_t>(c)],
                       ws.rVeh[static_cast<size_t>(c)], uPrior, camH, ws, out);
   }
-  if (allowTileFallback && out.size() < 4) {
+  if (allowTileFallback && out.size() < kMinEqsForChainOnly) {
     out.assign(ws.tilePlanes.begin(), ws.tilePlanes.end());
   }
 }

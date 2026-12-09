@@ -1,4 +1,5 @@
 #include "planning/v15/AutoregSafety.hpp"
+#include "perception/HeadingMath.hpp"
 #include "planning/RssCorridor.hpp"
 #include "planning/SafetyCommon.hpp"
 #include "planning/v15/GaussianRolloutScorer.hpp"
@@ -20,6 +21,8 @@ constexpr float kSignalPassMarginM = 1.5f, kStopBarHoldDistM = 2.4f, kSignalDece
 constexpr float kStopSignNorthMaxZ = -36.0f, kStopSignLineX = 14.5f, kStopSignMinX = 13.0f, kStopSignMaxX = 40.0f;
 constexpr float kStopSignHoldDistM = 2.2f, kStopSignDwellSec = 1.2f, kStopSignCooldownSec = 8.0f;
 constexpr float kStopSignDecelGain = 4.4f, kStopSignCreepDistM = 1.5f, kAutoshiftMaxStopSpdMs = 0.35f;
+constexpr float kAutoregYawUncertScale = 0.10f;
+constexpr float kAutoregYawUncertMaxRad = 0.14f;
 
 bool eqTag(const char* a, const char* b) {
   return a == b || (a && b && std::strcmp(a, b) == 0);
@@ -42,11 +45,11 @@ void minPlannedTrajDist(const std::vector<Vec3>* traj, float px, float pz, float
 
 RotObbExtents projectVehicleExtents(const Track3D& tr, float dirX, float dirZ) {
   if (tr.semantic != SemanticClass::Vehicle) return {};
-  const float sx = std::sin(tr.yaw), cz = std::cos(tr.yaw);
-  return {
-    std::abs(sx * dirX + cz * dirZ) * tr.halfExtents.z + std::abs(cz * dirX - sx * dirZ) * tr.halfExtents.x,
-    std::abs(-sx * dirZ + cz * dirX) * tr.halfExtents.z + std::abs(cz * dirZ + sx * dirX) * tr.halfExtents.x
-  };
+  const float sigForProj = safeHighEntropySigmaRad(tr.yawSigmaRad);
+  const ProjectedObbExtents proj = projectUncertainObbExtents(
+    tr.halfExtents.x, tr.halfExtents.z, tr.yaw, sigForProj, dirX, dirZ,
+    kAutoregYawUncertScale, kAutoregYawUncertMaxRad);
+  return {proj.longProj, proj.latProj};
 }
 
 SafetyEvalNoAllocOutput evaluateAutoregSafetyNoAlloc(

@@ -68,12 +68,56 @@ private:
   std::array<float, kNumAzBins> minRangeM_{};
 };
 
+// Physical camera housing origins in ISO ego meters.
+inline constexpr float kSideHousingSwitchAbsYM = 2.2f;
+inline constexpr float kSideHousingOriginXM = 0.55f;
+inline constexpr float kSideHousingOriginAbsYM = 0.80f;
+inline constexpr float kFrontHousingOriginXM = 1.20f;
+
+// Active-voxel seeding thresholds for 3D Gaussian initialization.
+inline constexpr float kMaxVehicleVoxelAbsYM = 5.5f;
+inline constexpr float kNearCorridorMaxHeightM = 2.20f;
+inline constexpr float kNearCorridorMinEgoXM = -1.5f;
+inline constexpr float kNearCorridorMaxAbsYM = 4.6f;
+inline constexpr float kMinStaticSeedConf = 0.55f;
+inline constexpr float kMinDynamicSeedConf = 0.56f;
+inline constexpr float kMinSignalSignSeedConf = 0.48f;
+inline constexpr float kMinFallbackSeedConf = 0.38f;
+
+// Off-road, horizon, and Lost-track coasting gates for Gaussian emission.
+inline constexpr float kUnconfirmedOffRoadAbsYM = 7.5f;
+inline constexpr float kBeyondBevHorizonRangeM = 50.0f;
+inline constexpr float kStationaryHorizonMaxSpeedMps = 1.5f;
+inline constexpr int kHorizonGhostMaxHits = 10;
+inline constexpr int kMinMultiCamCorroboration = 2;
+inline constexpr float kBuildingGlareMinAbsYM = 9.0f;
+inline constexpr int kTransientGlareMaxHits = 6;
+inline constexpr float kTransientGlareMaxSpeedMps = 1.2f;
+inline constexpr float kSlowReflectionMaxSpeedMps = 2.2f;
+inline constexpr float kSlowReflectionMaxScore = 0.58f;
+inline constexpr float kRearReflectionMaxEgoXM = -5.0f;
+inline constexpr float kRearReflectionMinAbsYM = 6.8f;
+inline constexpr float kRearReflectionMaxScore = 0.60f;
+inline constexpr float kRearReflectionMaxSpeedMps = 1.5f;
+inline constexpr float kBrakingCorridorMinXM = 0.0f;
+inline constexpr float kBrakingCorridorMaxXM = 36.0f;
+inline constexpr float kBrakingCorridorMaxAbsYM = 4.2f;
+inline constexpr int kBrakingCorridorMinHits = 6;
+inline constexpr float kCorridorOrVruMaxLostSec = 0.65f;
+inline constexpr float kCorridorOrVruMaxPosSigmaM = 1.50f;
+inline constexpr int kOutsideCorridorMultiCamMinHits = 10;
+inline constexpr int kOutsideCorridorSingleCamMinHits = 18;
+inline constexpr float kConfirmedVehicleMaxLostSec = 0.25f;
+inline constexpr float kUnconfirmedVehicleMaxLostSec = 0.06f;
+inline constexpr float kOutsideCorridorMaxPosSigmaM = 1.15f;
+
 /// Returns physical camera housing (X, Y) in ISO ego meters for lateral yIso.
 inline Vec2 physicalHousingOriginIso(float yIso) {
-  if (std::abs(yIso) > 2.2f) {
-    return {0.55f, (yIso >= 0.0f) ? 0.80f : -0.80f};
+  if (std::abs(yIso) > kSideHousingSwitchAbsYM) {
+    return {kSideHousingOriginXM,
+            (yIso >= 0.0f) ? kSideHousingOriginAbsYM : -kSideHousingOriginAbsYM};
   }
-  return {1.20f, 0.0f};
+  return {kFrontHousingOriginXM, 0.0f};
 }
 
 /// Returns true if an active voxel has enough semantic confidence to seed a
@@ -88,32 +132,97 @@ inline bool shouldSeedVoxelForGaussian(const ActiveVoxel& v, float baseMinConf) 
       v.confidence < baseMinConf) {
     return false;
   }
-  if (v.sem == SemanticClass::Vehicle && std::abs(v.egoY) >= 5.5f) {
+  if (v.sem == SemanticClass::Vehicle && std::abs(v.egoY) >= kMaxVehicleVoxelAbsYM) {
     return false;
   }
   if (v.sem != SemanticClass::SignalSign && v.sem != SemanticClass::Overhang &&
-      v.wy <= 2.20f && v.egoX > -1.5f && std::abs(v.egoY) < 4.6f) {
+      v.wy <= kNearCorridorMaxHeightM && v.egoX > kNearCorridorMinEgoXM &&
+      std::abs(v.egoY) < kNearCorridorMaxAbsYM) {
     return true;
   }
   if (v.sem == SemanticClass::Static) {
-    return v.confidence >= std::max(baseMinConf, 0.55f);
+    return v.confidence >= std::max(baseMinConf, kMinStaticSeedConf);
   }
   if (v.sem == SemanticClass::Vehicle || v.sem == SemanticClass::Pedestrian) {
-    return v.confidence >= std::max(baseMinConf, 0.56f);
+    return v.confidence >= std::max(baseMinConf, kMinDynamicSeedConf);
   }
-  return v.confidence >= std::max(baseMinConf, 0.38f);
+  if (v.sem == SemanticClass::SignalSign) {
+    return v.confidence >= std::max(baseMinConf, kMinSignalSignSeedConf);
+  }
+  return v.confidence >= std::max(baseMinConf, kMinFallbackSeedConf);
 }
 
-/// Returns true when an unconfirmed/lost Vehicle track is far off-road
-/// (|egoY| >= 7.5 m), avoiding false building-window glare actors.
+/// Returns true when an unconfirmed/lost Vehicle track is far off-road,
+/// stationary beyond the BEV horizon, or a low-score single-camera
+/// off-road building/curb reflection.
 inline bool isUnconfirmedOffRoadVehicleTrack(const Mat4& isoFromWorld,
                                              const Track3D& tr) {
-  if (tr.semantic != SemanticClass::Vehicle ||
-      tr.state == TrackState::Tracked) {
+  if (tr.semantic != SemanticClass::Vehicle) {
     return false;
   }
   const Vec3 tIso = isoFromWorld.transformPoint(tr.worldPos);
-  return std::abs(tIso.y) >= 7.5f;
+  if (tr.state != TrackState::Tracked) {
+    return std::abs(tIso.y) >= kUnconfirmedOffRoadAbsYM;
+  }
+  if (tr.hits <= 0) {
+    return false;
+  }
+  const float speed = std::hypot(tr.worldVel.x, tr.worldVel.z);
+  if (std::hypot(tIso.x, tIso.y) > kBeyondBevHorizonRangeM &&
+      speed < kStationaryHorizonMaxSpeedMps &&
+      tr.hits < kHorizonGhostMaxHits) {
+    return true;
+  }
+  if (tr.corroboratingCamCount >= kMinMultiCamCorroboration) {
+    return false;
+  }
+  if (std::abs(tIso.y) >= kBuildingGlareMinAbsYM &&
+      ((tr.hits < kTransientGlareMaxHits && speed < kTransientGlareMaxSpeedMps) ||
+       (speed < kSlowReflectionMaxSpeedMps && tr.score < kSlowReflectionMaxScore))) {
+    return true;
+  }
+  return tIso.x < kRearReflectionMaxEgoXM &&
+         std::abs(tIso.y) >= kRearReflectionMinAbsYM &&
+         tr.score < kRearReflectionMaxScore &&
+         speed < kRearReflectionMaxSpeedMps;
+}
+
+/// Returns true when a track should not emit a 3D Gaussian splat (removed,
+/// off-road false track, or stale/uncorroborated Lost track coasting).
+inline bool shouldSkipTrackForGaussian(const Mat4& isoFromWorld,
+                                       const Track3D& tr) {
+  if (tr.state == TrackState::Removed ||
+      isUnconfirmedOffRoadVehicleTrack(isoFromWorld, tr)) {
+    return true;
+  }
+  if (tr.state == TrackState::Lost) {
+    if (tr.semantic == SemanticClass::Vehicle) {
+      const Vec3 tIso = isoFromWorld.transformPoint(tr.worldPos);
+      const bool inBrakingCorridor =
+        (tIso.x > kBrakingCorridorMinXM && tIso.x <= kBrakingCorridorMaxXM &&
+         std::abs(tIso.y) < kBrakingCorridorMaxAbsYM);
+      if (inBrakingCorridor &&
+          (tr.corroboratingCamCount >= kMinMultiCamCorroboration ||
+           tr.hits >= kBrakingCorridorMinHits)) {
+        return tr.timeSinceUpdateSec > kCorridorOrVruMaxLostSec &&
+               tr.posSigmaM > kCorridorOrVruMaxPosSigmaM;
+      }
+      const bool confirmed =
+        (tr.corroboratingCamCount >= kMinMultiCamCorroboration &&
+         tr.hits >= kOutsideCorridorMultiCamMinHits) ||
+        tr.hits >= kOutsideCorridorSingleCamMinHits;
+      const float maxLostSec =
+        confirmed ? kConfirmedVehicleMaxLostSec : kUnconfirmedVehicleMaxLostSec;
+      if (tr.timeSinceUpdateSec > maxLostSec ||
+          tr.posSigmaM > kOutsideCorridorMaxPosSigmaM) {
+        return true;
+      }
+    } else if (tr.timeSinceUpdateSec > kCorridorOrVruMaxLostSec &&
+               tr.posSigmaM > kCorridorOrVruMaxPosSigmaM) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// Returns true if tr is a confirmed Vehicle track with finite XZ coordinates.
@@ -128,6 +237,12 @@ inline bool isConfirmedVehicleTrack(const Track3D& tr) {
 class TrackedVehicleRayFilter {
 public:
   static constexpr size_t kMaxVehRays = 32u;
+  static constexpr float kMinCrossRadM = 0.5f;
+  static constexpr float kMaxCrossRadM = 1.4f;
+  static constexpr float kMinAlongDistM = 1.5f;
+  static constexpr float kMinAlongTrackFrac = 0.45f;
+  static constexpr float kRayTolBasePadM = 0.95f;
+  static constexpr float kRayTolRangeSlope = 0.06f;
 
   void build(const EgoState& ego, const std::vector<Track3D>& tracks) {
     count_ = 0u;
@@ -159,8 +274,8 @@ public:
       e.dirX = vx / rTr;
       e.dirY = vy / rTr;
       e.rTr = rTr;
-      e.crossRad =
-        std::clamp(std::min(tr.halfExtents.x, tr.halfExtents.z), 0.5f, 1.4f);
+      e.crossRad = std::clamp(
+        std::min(tr.halfExtents.x, tr.halfExtents.z), kMinCrossRadM, kMaxCrossRadM);
     }
   }
 
@@ -172,9 +287,10 @@ public:
       const float dx = v.egoX - r.camX;
       const float dy = v.egoY - r.camY;
       const float along = dx * r.dirX + dy * r.dirY;
-      if (along <= 1.5f || along < 0.45f * r.rTr) continue;
+      if (along <= kMinAlongDistM || along < kMinAlongTrackFrac * r.rTr) continue;
       const float perp = std::abs(dx * r.dirY - dy * r.dirX);
-      const float tol = r.crossRad + 0.95f + 0.06f * std::abs(along - r.rTr);
+      const float tol =
+        r.crossRad + kRayTolBasePadM + kRayTolRangeSlope * std::abs(along - r.rTr);
       if (perp <= tol) return true;
     }
     return false;
@@ -199,6 +315,14 @@ private:
 class BevSupportMask {
 public:
   static constexpr int kMaxCells = 4096;
+  static constexpr float kMaxSupportVoxelYM = 2.20f;
+  static constexpr float kMinSupportVoxelConf = 0.58f;
+  static constexpr float kMaxShadowRangeM = 22.0f;
+  static constexpr float kMinTrackRadiusM = 0.4f;
+  static constexpr float kMinOcclusionTrackRangeM = 1.2f;
+  static constexpr float kOccConeBasePadM = 0.65f;
+  static constexpr float kOccConeSlope = 0.10f;
+  static constexpr float kMaxOccTailDistM = 9.5f;
 
   void clear() { bits_.fill(0u); }
 
@@ -239,7 +363,7 @@ public:
         continue;
       }
       if (!std::isfinite(v.confidence) || !std::isfinite(v.wy) ||
-          v.wy > 2.20f || v.confidence < 0.58f ||
+          v.wy > kMaxSupportVoxelYM || v.confidence < kMinSupportVoxelConf ||
           signFilter.isRadialSignBleed(v) ||
           !std::isfinite(v.egoX) || !std::isfinite(v.egoY)) {
         continue;
@@ -252,7 +376,7 @@ public:
     if (shadowVoxels) {
       for (const auto& s : *shadowVoxels) {
         if (!std::isfinite(s.egoX) || !std::isfinite(s.egoY)) continue;
-        if (std::hypot(s.egoX, s.egoY) > 22.0f) continue;
+        if (std::hypot(s.egoX, s.egoY) > kMaxShadowRangeM) continue;
         const int ix = static_cast<int>(std::floor((s.egoX - cfg.bevMinX) / cellDx));
         const int iy = static_cast<int>(std::floor((s.egoY - cfg.bevMinY) / cellDy));
         markCell(ix, iy, nx, ny, 0);
@@ -268,39 +392,81 @@ public:
     }
     if (!hasActiveVeh) return;
 
+    constexpr float kMinTrackInvRangeEps = 1e-4f;
+    constexpr float kCellCenterHalf = 0.5f;
+    constexpr int kAabbPadCells = 1;
     const Mat4 isoFromWorld = BEVFormer::worldFromIsoEgo(ego).inverseRigid();
     for (const auto& tr : tracks) {
       if (!isConfirmedVehicleTrack(tr)) {
         continue;
       }
       const Vec3 tIso = isoFromWorld.transformPoint(tr.worldPos);
-      const float trRad = std::max(0.4f, std::max(tr.halfExtents.x, tr.halfExtents.z));
+      const float trRad = std::max(
+        kMinTrackRadiusM, std::max(tr.halfExtents.x, tr.halfExtents.z));
+      if (kMaxOccTailDistM <= trRad) {
+        continue;
+      }
       const Vec2 cam = physicalHousingOriginIso(tIso.y);
       const float camX = cam.x;
       const float camY = cam.y;
       const float vTrX = tIso.x - camX;
       const float vTrY = tIso.y - camY;
-      const float rTr = std::hypot(vTrX, vTrY);
-      const float invRTr = (rTr > 1e-4f) ? (1.0f / rTr) : 0.0f;
+      const float rTr = std::sqrt(vTrX * vTrX + vTrY * vTrY);
+      if (!std::isfinite(rTr) || rTr <= kMinOcclusionTrackRangeM) {
+        continue;
+      }
+      const float invRTr = (rTr > kMinTrackInvRangeEps) ? (1.0f / rTr) : 0.0f;
       const float dirX = vTrX * invRTr;
       const float dirY = vTrY * invRTr;
 
-      for (int iy = 0; iy < ny; ++iy) {
-        const float yIso = cfg.bevMinY + (static_cast<float>(iy) + 0.5f) * cellDy;
-        for (int ix = 0; ix < nx; ++ix) {
-          const float xIso = cfg.bevMinX + (static_cast<float>(ix) + 0.5f) * cellDx;
-          if (rTr > 1.2f) {
-            const float vCellX = xIso - camX;
-            const float vCellY = yIso - camY;
-            const float rCell = std::hypot(vCellX, vCellY);
-            const float along = vCellX * dirX + vCellY * dirY;
-            const float perp = std::abs(vCellX * dirY - vCellY * dirX);
-            const float tailDist = rCell - rTr;
-            const float coneHalf = trRad + 0.65f + 0.10f * std::max(0.0f, tailDist);
-            if (rCell > rTr + trRad && tailDist <= 9.5f &&
-                along > rTr + trRad && perp <= coneHalf) {
-              markCell(ix, iy, nx, ny, 0);
-            }
+      const float minRCone = rTr + trRad;
+      const float maxRCone = rTr + kMaxOccTailDistM;
+      const float maxConeHalf =
+        trRad + kOccConeBasePadM + kOccConeSlope * kMaxOccTailDistM;
+      const float latPadX = std::abs(dirY) * maxConeHalf;
+      const float latPadY = std::abs(dirX) * maxConeHalf;
+      const float minX = camX + std::min(minRCone * dirX, maxRCone * dirX) - latPadX;
+      const float maxX = camX + std::max(minRCone * dirX, maxRCone * dirX) + latPadX;
+      const float minY = camY + std::min(minRCone * dirY, maxRCone * dirY) - latPadY;
+      const float maxY = camY + std::max(minRCone * dirY, maxRCone * dirY) + latPadY;
+
+      const int ixMin = std::max(
+        0, static_cast<int>(std::floor((minX - cfg.bevMinX) / cellDx - kCellCenterHalf)) -
+             kAabbPadCells);
+      const int ixMax = std::min(
+        nx - 1,
+        static_cast<int>(std::ceil((maxX - cfg.bevMinX) / cellDx - kCellCenterHalf)) +
+          kAabbPadCells);
+      const int iyMin = std::max(
+        0, static_cast<int>(std::floor((minY - cfg.bevMinY) / cellDy - kCellCenterHalf)) -
+             kAabbPadCells);
+      const int iyMax = std::min(
+        ny - 1,
+        static_cast<int>(std::ceil((maxY - cfg.bevMinY) / cellDy - kCellCenterHalf)) +
+          kAabbPadCells);
+
+      for (int iy = iyMin; iy <= iyMax; ++iy) {
+        const float yIso =
+          cfg.bevMinY + (static_cast<float>(iy) + kCellCenterHalf) * cellDy;
+        const float vCellY = yIso - camY;
+        for (int ix = ixMin; ix <= ixMax; ++ix) {
+          const float xIso =
+            cfg.bevMinX + (static_cast<float>(ix) + kCellCenterHalf) * cellDx;
+          const float vCellX = xIso - camX;
+          const float along = vCellX * dirX + vCellY * dirY;
+          if (along <= minRCone || along > maxRCone) {
+            continue;
+          }
+          const float perp = std::abs(vCellX * dirY - vCellY * dirX);
+          if (perp > maxConeHalf) {
+            continue;
+          }
+          const float rCell = std::sqrt(vCellX * vCellX + vCellY * vCellY);
+          const float tailDist = rCell - rTr;
+          const float coneHalf =
+            trRad + kOccConeBasePadM + kOccConeSlope * std::max(0.0f, tailDist);
+          if (rCell > minRCone && tailDist <= kMaxOccTailDistM && perp <= coneHalf) {
+            markCell(ix, iy, nx, ny, 0);
           }
         }
       }
@@ -321,11 +487,18 @@ private:
 /// Overhang/SignalSign structures.
 class GroundedStaticColumnFilter {
 public:
+  static constexpr int kDefaultBevNx = 60;
+  static constexpr int kDefaultBevNy = 40;
+  static constexpr int kMaxBevGridDim = 64;
+  static constexpr float kMaxGroundSupportYM = 1.85f;
+  static constexpr float kMinGroundSupportConf = 0.42f;
+  static constexpr float kDetachedStaticMinYM = 2.20f;
+
   void build(const SimConfig& cfg, int nx, int ny,
              const std::vector<ActiveVoxel>& voxels) {
     cols_.clear();
-    const int effNx = resolveDim(nx, 60);
-    const int effNy = resolveDim(ny, 40);
+    const int effNx = resolveDim(nx, kDefaultBevNx);
+    const int effNy = resolveDim(ny, kDefaultBevNy);
     if (effNx * effNy > BevSupportMask::kMaxCells) return;
     const float cellDx = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(effNx);
     const float cellDy = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(effNy);
@@ -335,8 +508,8 @@ public:
       if (v.sem != SemanticClass::Static && v.sem != SemanticClass::Curb) {
         continue;
       }
-      if (!std::isfinite(v.wy) || v.wy > 1.85f ||
-          !std::isfinite(v.confidence) || v.confidence < 0.42f ||
+      if (!std::isfinite(v.wy) || v.wy > kMaxGroundSupportYM ||
+          !std::isfinite(v.confidence) || v.confidence < kMinGroundSupportConf ||
           !std::isfinite(v.egoX) || !std::isfinite(v.egoY)) {
         continue;
       }
@@ -348,11 +521,12 @@ public:
 
   bool isDetachedHighStatic(const SimConfig& cfg, int nx, int ny,
                             const ActiveVoxel& v) const {
-    if (v.sem != SemanticClass::Static || !std::isfinite(v.wy) || v.wy <= 2.20f) {
+    if (v.sem != SemanticClass::Static || !std::isfinite(v.wy) ||
+        v.wy <= kDetachedStaticMinYM) {
       return false;
     }
-    const int effNx = resolveDim(nx, 60);
-    const int effNy = resolveDim(ny, 40);
+    const int effNx = resolveDim(nx, kDefaultBevNx);
+    const int effNy = resolveDim(ny, kDefaultBevNy);
     if (effNx * effNy > BevSupportMask::kMaxCells) return false;
     const float cellDx = (cfg.bevMaxX - cfg.bevMinX) / static_cast<float>(effNx);
     const float cellDy = (cfg.bevMaxY - cfg.bevMinY) / static_cast<float>(effNy);
@@ -367,7 +541,7 @@ public:
 
 private:
   static int resolveDim(int dim, int fallback) {
-    return (dim > 0 && dim <= 64) ? dim : fallback;
+    return (dim > 0 && dim <= kMaxBevGridDim) ? dim : fallback;
   }
 
   BevSupportMask cols_{};

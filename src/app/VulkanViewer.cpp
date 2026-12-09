@@ -81,15 +81,22 @@ void appendBoxLines(std::vector<LineVertex>& out, Vec3 center, Vec3 he, float ya
 
 void appendCurvedCarpet(std::vector<SceneVertex>& verts, std::vector<uint32_t>& idx,
                         const std::vector<Vec3>& pts, float halfW, float halfH,
-                        Vec3 color, float alpha, float emissive) {
-    if (pts.size() < 2) return;
+                        Vec3 color, float alpha, float emissive,
+                        std::vector<Vec3>& leftEdge, std::vector<Vec3>& rightEdge,
+                        std::vector<Vec3>& tang) {
+    constexpr size_t kMinCarpetPoints = 2u;
+    constexpr float kMinSegLenM = 1e-4f;
+    constexpr float kZeroEmis = 0.0f;
+    if (pts.size() < kMinCarpetPoints) return;
     const size_t n = pts.size();
-    std::vector<Vec3> leftEdge(n), rightEdge(n), tang(n);
-    for (size_t i = 0; i < n; ++i) {
-        const Vec3& prev = (i > 0) ? pts[i - 1] : pts[i];
-        const Vec3& next = (i + 1 < n) ? pts[i + 1] : pts[i];
+    leftEdge.resize(n);
+    rightEdge.resize(n);
+    tang.resize(n);
+    for (size_t i = 0u; i < n; ++i) {
+        const Vec3& prev = (i > 0u) ? pts[i - 1u] : pts[i];
+        const Vec3& next = (i + 1u < n) ? pts[i + 1u] : pts[i];
         const float dx = next.x - prev.x, dz = next.z - prev.z;
-        const float len = std::max(std::hypot(dx, dz), 1e-4f);
+        const float len = std::max(std::sqrt(dx * dx + dz * dz), kMinSegLenM);
         tang[i] = {dx / len, 0.0f, dz / len};
         // Local lateral right axis (matches appendCube yaw convention)
         const Vec3 right{tang[i].z, 0.0f, -tang[i].x};
@@ -99,25 +106,27 @@ void appendCurvedCarpet(std::vector<SceneVertex>& verts, std::vector<uint32_t>& 
 
     auto pushQuad = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 nrm) {
         const uint32_t base = static_cast<uint32_t>(verts.size());
-        for (const Vec3& p : {a, b, c, d}) {
-            verts.push_back({p.x, p.y, p.z, nrm.x, nrm.y, nrm.z, color.x, color.y, color.z, alpha, emissive, 0, 0, 0});
+        const Vec3 quadPts[4] = {a, b, c, d};
+        for (const Vec3& p : quadPts) {
+            verts.push_back({p.x, p.y, p.z, nrm.x, nrm.y, nrm.z, color.x, color.y, color.z,
+                             alpha, emissive, kZeroEmis, kZeroEmis, kZeroEmis});
         }
-        idx.push_back(base + 0); idx.push_back(base + 1); idx.push_back(base + 2);
-        idx.push_back(base + 0); idx.push_back(base + 2); idx.push_back(base + 3);
+        idx.push_back(base + 0u); idx.push_back(base + 1u); idx.push_back(base + 2u);
+        idx.push_back(base + 0u); idx.push_back(base + 2u); idx.push_back(base + 3u);
     };
 
-    for (size_t i = 0; i + 1 < n; ++i) {
+    for (size_t i = 0u; i + 1u < n; ++i) {
         const Vec3 l0b{leftEdge[i].x, pts[i].y - halfH, leftEdge[i].z};
         const Vec3 r0b{rightEdge[i].x, pts[i].y - halfH, rightEdge[i].z};
         const Vec3 l0t{leftEdge[i].x, pts[i].y + halfH, leftEdge[i].z};
         const Vec3 r0t{rightEdge[i].x, pts[i].y + halfH, rightEdge[i].z};
-        const Vec3 l1b{leftEdge[i + 1].x, pts[i + 1].y - halfH, leftEdge[i + 1].z};
-        const Vec3 r1b{rightEdge[i + 1].x, pts[i + 1].y - halfH, rightEdge[i + 1].z};
-        const Vec3 l1t{leftEdge[i + 1].x, pts[i + 1].y + halfH, leftEdge[i + 1].z};
-        const Vec3 r1t{rightEdge[i + 1].x, pts[i + 1].y + halfH, rightEdge[i + 1].z};
+        const Vec3 l1b{leftEdge[i + 1u].x, pts[i + 1u].y - halfH, leftEdge[i + 1u].z};
+        const Vec3 r1b{rightEdge[i + 1u].x, pts[i + 1u].y - halfH, rightEdge[i + 1u].z};
+        const Vec3 l1t{leftEdge[i + 1u].x, pts[i + 1u].y + halfH, leftEdge[i + 1u].z};
+        const Vec3 r1t{rightEdge[i + 1u].x, pts[i + 1u].y + halfH, rightEdge[i + 1u].z};
 
-        const Vec3 segT{(pts[i + 1].x - pts[i].x), 0.0f, (pts[i + 1].z - pts[i].z)};
-        const float segLen = std::max(segT.norm(), 1e-4f);
+        const Vec3 segT{(pts[i + 1u].x - pts[i].x), 0.0f, (pts[i + 1u].z - pts[i].z)};
+        const float segLen = std::max(segT.norm(), kMinSegLenM);
         const Vec3 rightN{segT.z / segLen, 0.0f, -segT.x / segLen};
         const Vec3 leftN{-rightN.x, 0.0f, -rightN.z};
 
@@ -131,7 +140,7 @@ void appendCurvedCarpet(std::vector<SceneVertex>& verts, std::vector<uint32_t>& 
              {leftEdge[0].x, pts[0].y - halfH, leftEdge[0].z},
              {leftEdge[0].x, pts[0].y + halfH, leftEdge[0].z},
              {rightEdge[0].x, pts[0].y + halfH, rightEdge[0].z}, backN);
-    const size_t eIdx = n - 1;
+    const size_t eIdx = n - 1u;
     pushQuad({leftEdge[eIdx].x, pts[eIdx].y - halfH, leftEdge[eIdx].z},
              {rightEdge[eIdx].x, pts[eIdx].y - halfH, rightEdge[eIdx].z},
              {rightEdge[eIdx].x, pts[eIdx].y + halfH, rightEdge[eIdx].z},
@@ -154,6 +163,7 @@ constexpr int kViewModeBtnCount = 4;
 constexpr float kViewModeBtnGap = 4.0f;
 constexpr uint8_t kRealityBgAlpha = 255u;
 constexpr uint8_t kRealityZeroByte = 0u;
+constexpr uint64_t kUnsetRealityUploadSeq = 0u;
 constexpr float kPipCardPad = 8.0f;
 constexpr float kPipHeaderH = 18.0f;
 constexpr float kPipStripH = 74.0f;
@@ -167,6 +177,22 @@ const Vec4 kRealitySubCol{0.84f, 0.89f, 0.96f, 1.0f};
 const Vec4 kRealityWarnCol{0.98f, 0.65f, 0.14f, 1.0f};
 constexpr uint32_t kMaxVoxelVerts = 160000u;
 constexpr uint32_t kMaxVoxelIndices = 300000u;
+constexpr uint32_t kMaxDynWorldVerts = 65536u;
+constexpr uint32_t kMaxDynWorldIndices = 262144u;
+constexpr uint32_t kMaxLineVerts = 32768u;
+constexpr uint32_t kMaxUiVerts = 65536u;
+constexpr uint32_t kMaxUiIndices = 131072u;
+constexpr size_t kInitialCarpetScratchCap = 64u;
+constexpr uint32_t kMailboxPreferredMinImages = 3u;
+constexpr size_t kMaxReprojOverlayPoints = 220u;
+constexpr float kMinTrackFlowArrowSpeedMs = 0.30f;
+constexpr double kFrameMsEmaAlpha = 0.12;
+constexpr double kMinValidFrameMs = 0.05;
+constexpr double kMaxValidFrameMs = 250.0;
+constexpr double kMsPerSecond = 1000.0;
+constexpr double kMinDivisorMs = 0.5;
+constexpr size_t kHudTextBufSize = 96u;
+const Vec4 kFrameHudCol{0.58f, 0.88f, 0.98f, 1.0f};
 
 } // namespace
 
@@ -217,6 +243,11 @@ void VulkanViewer::init(SimConfig& cfg, WorldEngine& world, CameraRigRenderer& r
   }
   realityImg_.uploadRGBA8(
     realityBlankScratch_.data(), v15_hud::kRealityTexW, v15_hud::kRealityTexH);
+  realityStagingBuf_.create(
+    *ctx_, v15_hud::kRealityExpectedBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  realityStagingBuf_.map();
+  lastRealityUploadSeq_ = kUnsetRealityUploadSeq;
   realityFrameValid_ = false;
 
   for (int c = 0; c < v15_hud::kTotalUiSetCount; ++c) {
@@ -227,33 +258,39 @@ void VulkanViewer::init(SimConfig& cfg, WorldEngine& world, CameraRigRenderer& r
   }
   refreshCameraDescriptors(rig);
 
-    // Pre-allocate dynamic GPU vertex/index buffers
-    dynWorldVB_.create(*ctx_, 65536 * sizeof(SceneVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    dynWorldIB_.create(*ctx_, 262144 * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    voxelVB_.create(*ctx_, kMaxVoxelVerts * sizeof(SceneVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    voxelIB_.create(*ctx_, kMaxVoxelIndices * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    lineVB_.create(*ctx_, 32768 * sizeof(LineVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    uiVB_.create(*ctx_, 65536 * sizeof(UiVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    uiIB_.create(*ctx_, 131072 * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    // Pre-allocate dynamic GPU vertex/index buffers (preferring ReBAR DEVICE_LOCAL|HOST_VISIBLE)
+    dynWorldVB_.createDeviceUpload(*ctx_, kMaxDynWorldVerts * sizeof(SceneVertex),
+                                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    dynWorldIB_.createDeviceUpload(*ctx_, kMaxDynWorldIndices * sizeof(uint32_t),
+                                   VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    voxelVB_.createDeviceUpload(*ctx_, kMaxVoxelVerts * sizeof(SceneVertex),
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    voxelIB_.createDeviceUpload(*ctx_, kMaxVoxelIndices * sizeof(uint32_t),
+                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    lineVB_.createDeviceUpload(*ctx_, kMaxLineVerts * sizeof(LineVertex),
+                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    uiVB_.createDeviceUpload(*ctx_, kMaxUiVerts * sizeof(UiVertex),
+                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    uiIB_.createDeviceUpload(*ctx_, kMaxUiIndices * sizeof(uint32_t),
+                             VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
 
-    dynVertsScratch_.reserve(32768);
-    dynIdxScratch_.reserve(65536);
+    dynVertsScratch_.reserve(kMaxDynWorldVerts / 2u);
+    dynIdxScratch_.reserve(kMaxDynWorldIndices / 4u);
     voxelVertsScratch_.reserve(kMaxVoxelVerts);
     voxelIdxScratch_.reserve(kMaxVoxelIndices);
-    lineVertsScratch_.reserve(16384);
-    uiVertsScratch_.reserve(32768);
-    uiIdxScratch_.reserve(65536);
+    lineVertsScratch_.reserve(kMaxLineVerts / 2u);
+    uiVertsScratch_.reserve(kMaxUiVerts / 2u);
+    uiIdxScratch_.reserve(kMaxUiIndices / 2u);
     uiBatchesScratch_.reserve(16);
     uiButtonsScratch_.reserve(64);
     uiPanelsScratch_.reserve(8);
     reprojPtsScratch_.reserve(256);
+    carpetLeftScratch_.reserve(kInitialCarpetScratchCap);
+    carpetRightScratch_.reserve(kInitialCarpetScratchCap);
+    carpetTangScratch_.reserve(kInitialCarpetScratchCap);
+    hasVoxelOverlayCache_ = false;
+    hasLastRenderTick_ = false;
+    emaFrameMs_ = 0.0;
 }
 
 void VulkanViewer::refreshCameraDescriptors(const CameraRigRenderer& rig) {
@@ -298,6 +335,11 @@ void VulkanViewer::destroy() {
     voxelVB_.destroy(); voxelIB_.destroy();
     lineVB_.destroy();
     uiVB_.destroy(); uiIB_.destroy();
+    realityStagingBuf_.destroy();
+    lastRealityUploadSeq_ = kUnsetRealityUploadSeq;
+    hasVoxelOverlayCache_ = false;
+    hasLastRenderTick_ = false;
+    emaFrameMs_ = 0.0;
     realityImg_.destroy();
     fontAtlas_.destroy();
 
@@ -355,8 +397,23 @@ void VulkanViewer::createSwapchain() {
         return;
     }
 
-    uint32_t imgCount = caps.minImageCount + 1;
-    if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
+    uint32_t modeCount = 0u;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(
+        ctx_->physicalDevice(), ctx_->surface(), &modeCount, nullptr);
+    std::vector<VkPresentModeKHR> presentModes(modeCount);
+    if (modeCount > 0u) {
+        vkGetPhysicalDeviceSurfacePresentModesKHR(
+            ctx_->physicalDevice(), ctx_->surface(), &modeCount, presentModes.data());
+    }
+    const VkPresentModeKHR chosenPresentMode = choosePreferredPresentMode(presentModes);
+
+    uint32_t imgCount = caps.minImageCount + 1u;
+    if (chosenPresentMode == VK_PRESENT_MODE_MAILBOX_KHR) {
+        imgCount = std::max(imgCount, kMailboxPreferredMinImages);
+    }
+    if (caps.maxImageCount > 0u && imgCount > caps.maxImageCount) {
+        imgCount = caps.maxImageCount;
+    }
 
     VkSwapchainCreateInfoKHR sci{};
     sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -365,12 +422,12 @@ void VulkanViewer::createSwapchain() {
     sci.imageFormat = chosen.format;
     sci.imageColorSpace = chosen.colorSpace;
     sci.imageExtent = swapExtent_;
-    sci.imageArrayLayers = 1;
+    sci.imageArrayLayers = 1u;
     sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    sci.presentMode = chosenPresentMode;
     sci.clipped = VK_TRUE;
     VK_CHECK(vkCreateSwapchainKHR(ctx_->device(), &sci, nullptr, &swapchain_));
 
@@ -753,6 +810,7 @@ void VulkanViewer::applyUiAction(UiAction action, int param, SimConfig& cfg, Wor
             for (auto& cam : cfg.cameras) cam.soiled = false;
             world.reset();
             pipeline.reset();
+            hasVoxelOverlayCache_ = false;
             toastMsg = "Reset Nominal Traffic & Clean Lenses";
             break;
         case UiAction::None:
@@ -854,24 +912,105 @@ bool VulkanViewer::pollEvents(SimConfig& cfg, WorldEngine& world, CameraRigRende
 void VulkanViewer::buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldEngine& world,
                                               const PerceptionFrameOutput& perc,
                                               const PlannerCommand& cmd, const ViewerToggleState& toggles) {
-    voxelVertsScratch_.clear();
-    voxelIdxScratch_.clear();
+    constexpr float kMinCustomStepM = 0.05f;
+    constexpr int kMaxVoxelsDrawn = 3400;
+    constexpr int kMaxShadowsDrawn = 800;
+    constexpr float kCubeScaleBase = 0.55f, kCubeScaleGain = 0.45f;
+    constexpr float kHighConfThresh = 0.85f, kBrightGain = 0.55f, kBrightBias = 0.25f;
+    constexpr float kVoxelCellScale = 0.84f, kVoxelAlpha = 0.86f, kVoxelEmis = 0.15f;
+    constexpr float kShadowCellXZScale = 0.58f, kShadowCellYScale = 0.56f;
+    constexpr float kShadowAlpha = 0.72f, kShadowEmis = 0.08f;
+    constexpr float kGhostXZScale = 0.76f, kGhostYScale = 0.36f, kGhostEmis = 0.4f;
+    constexpr uint8_t kRssBucketNominal = 0u, kRssBucketAeb = 1u, kRssBucketYield = 2u;
+    constexpr float kRssNominalAlpha = 0.24f, kRssAebAlpha = 0.45f, kRssYieldAlpha = 0.32f;
+    constexpr float kCarpetHalfH = 0.02f, kCarpetEmis = 0.35f;
+    constexpr float kTipBarY = 0.12f, kTipBarWScale = 2.18f, kTipBarH = 0.14f, kTipBarL = 0.22f;
+    constexpr float kTipBarAlpha = 0.88f, kTipBarEmis = 0.75f;
+    constexpr float kMinFallbackEnvLenM = 1.2f, kFallbackObsPadM = 0.5f, kFallbackFwdStartM = 3.45f;
+    constexpr float kFallbackCubeY = 0.08f, kFallbackCubeW = 2.15f, kFallbackCubeH = 0.04f;
+    constexpr float kFallbackBarW = 2.35f, kHalf = 0.5f;
+    constexpr size_t kMinCurvedCarpetPts = 2u;
 
     const bool useGfStep = cfg.isGaussianFormer3D();
-    const float stepX = (useGfStep && cfg.gf3d.splatVoxelStepX > 0.05f) ? cfg.gf3d.splatVoxelStepX : cfg.occStepX;
-    const float stepY = (useGfStep && cfg.gf3d.splatVoxelStepY > 0.05f) ? cfg.gf3d.splatVoxelStepY : cfg.occStepY;
-    const float stepZ = (useGfStep && cfg.gf3d.splatVoxelStepZ > 0.05f) ? cfg.gf3d.splatVoxelStepZ : cfg.occStepZ;
+    const float stepX = (useGfStep && cfg.gf3d.splatVoxelStepX > kMinCustomStepM) ? cfg.gf3d.splatVoxelStepX : cfg.occStepX;
+    const float stepY = (useGfStep && cfg.gf3d.splatVoxelStepY > kMinCustomStepM) ? cfg.gf3d.splatVoxelStepY : cfg.occStepY;
+    const float stepZ = (useGfStep && cfg.gf3d.splatVoxelStepZ > kMinCustomStepM) ? cfg.gf3d.splatVoxelStepZ : cfg.occStepZ;
+
+    const EgoState& ego = world.ego();
+    uint8_t rssBucket = kRssBucketNominal;
+    if (ego.aebActive || ego.behaviorState == "COLLISION_CONTACT") {
+        rssBucket = kRssBucketAeb;
+    } else if (ego.behaviorState == "YIELDING_PEDESTRIAN" ||
+               ego.behaviorState == "RED_LIGHT_HOLD" ||
+               ego.behaviorState == "STOP_SIGN_HOLD" ||
+               ego.behaviorState == "FOLLOWING_LEAD") {
+        rssBucket = kRssBucketYield;
+    }
+
+    const bool hasCarpet = (cmd.rssCarpetPoints.size() >= kMinCurvedCarpetPts);
+    const float fallbackEnvLen = hasCarpet
+        ? 0.0f
+        : std::max(kMinFallbackEnvLenM, std::min(ego.rssSafeDist, ego.minObstacleDist + kFallbackObsPadM));
+    const bool usesYaw =
+        (toggles.showVoxels && !perc.activeVoxels.empty()) ||
+        (toggles.showShadows && !perc.shadowVoxels.empty()) ||
+        (toggles.showRss && !hasCarpet);
+
+    VoxelOverlayCacheKey cacheKey{};
+    cacheKey.frameSeq = perc.frameSeq;
+    cacheKey.viewMode = toggles.viewMode;
+    cacheKey.showVoxels = toggles.showVoxels;
+    cacheKey.showGaussians = toggles.showGaussians;
+    cacheKey.showShadows = toggles.showShadows;
+    cacheKey.showWorldGhosts = toggles.showWorldGhosts;
+    cacheKey.showRss = toggles.showRss;
+    cacheKey.useGfStep = useGfStep;
+    cacheKey.stepX = stepX;
+    cacheKey.stepY = stepY;
+    cacheKey.stepZ = stepZ;
+    cacheKey.voxelEgoYaw = usesYaw ? ego.yaw : 0.0f;
+    cacheKey.activeVoxelCount = toggles.showVoxels ? perc.activeVoxels.size() : 0u;
+    cacheKey.gaussianCount = toggles.showGaussians ? perc.v15Gaussians.size() : 0u;
+    cacheKey.shadowVoxelCount = toggles.showShadows ? perc.shadowVoxels.size() : 0u;
+    cacheKey.ghostCount = toggles.showWorldGhosts ? perc.worldGhosts.size() : 0u;
+    cacheKey.rssStyleBucket = toggles.showRss ? rssBucket : kRssBucketNominal;
+    if (toggles.showRss) {
+        if (hasCarpet) {
+            const Vec3& pFirst = cmd.rssCarpetPoints.front();
+            const Vec3& pLast = cmd.rssCarpetPoints.back();
+            cacheKey.carpetPtCount = cmd.rssCarpetPoints.size();
+            cacheKey.carpetHalfWidth = cmd.rssCarpetHalfWidth;
+            cacheKey.carpetFirstX = pFirst.x;
+            cacheKey.carpetFirstY = pFirst.y;
+            cacheKey.carpetFirstZ = pFirst.z;
+            cacheKey.carpetLastX = pLast.x;
+            cacheKey.carpetLastY = pLast.y;
+            cacheKey.carpetLastZ = pLast.z;
+        } else {
+            cacheKey.fallbackEgoX = ego.pos.x;
+            cacheKey.fallbackEgoZ = ego.pos.z;
+            cacheKey.fallbackEnvLen = fallbackEnvLen;
+        }
+    }
+
+    if (hasVoxelOverlayCache_ && perc.frameSeq != kUnsetRealityUploadSeq &&
+        cacheKey == lastVoxelOverlayKey_) {
+        return;
+    }
+
+    voxelVertsScratch_.clear();
+    voxelIdxScratch_.clear();
 
     if (toggles.showVoxels) {
         int count = 0;
         for (const auto& v : perc.activeVoxels) {
-            if (count++ >= 3400) break;
-            const float scale = 0.55f + 0.45f * v.confidence;
-            const float bright = (v.confidence > 0.85f) ? 1.0f : (0.55f * v.confidence + 0.25f);
+            if (count++ >= kMaxVoxelsDrawn) break;
+            const float scale = kCubeScaleBase + kCubeScaleGain * v.confidence;
+            const float bright = (v.confidence > kHighConfThresh) ? 1.0f : (kBrightGain * v.confidence + kBrightBias);
             const Vec3 col = semanticColor(v.sem) * bright;
             appendCube(voxelVertsScratch_, voxelIdxScratch_, {v.wx, v.wy, v.wz},
-                       {0.84f * stepY * scale, 0.84f * stepZ * scale, 0.84f * stepX * scale},
-                       world.ego().yaw, col, 0.86f, 0.15f);
+                       {kVoxelCellScale * stepY * scale, kVoxelCellScale * stepZ * scale, kVoxelCellScale * stepX * scale},
+                       ego.yaw, col, kVoxelAlpha, kVoxelEmis);
         }
     }
     if (toggles.showGaussians && !perc.v15Gaussians.empty()) {
@@ -882,10 +1021,10 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldE
     if (toggles.showShadows) {
         int count = 0;
         for (const auto& v : perc.shadowVoxels) {
-            if (count++ >= 800) break;
+            if (count++ >= kMaxShadowsDrawn) break;
             appendCube(voxelVertsScratch_, voxelIdxScratch_, {v.wx, v.wy, v.wz},
-                       {0.58f * stepY, 0.56f * stepZ, 0.58f * stepX},
-                       world.ego().yaw, semanticColor(SemanticClass::OccShadow), 0.72f, 0.08f);
+                       {kShadowCellXZScale * stepY, kShadowCellYScale * stepZ, kShadowCellXZScale * stepX},
+                       ego.yaw, semanticColor(SemanticClass::OccShadow), kShadowAlpha, kShadowEmis);
         }
     }
     if (toggles.showWorldGhosts) {
@@ -893,43 +1032,44 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldE
             const float sc = g.worldPosScale.w;
             appendCube(voxelVertsScratch_, voxelIdxScratch_,
                        {g.worldPosScale.x, g.worldPosScale.y, g.worldPosScale.z},
-                       {0.76f * sc, 0.36f * sc, 0.76f * sc}, g.yawMeta.x,
-                       {g.colorAlpha.x, g.colorAlpha.y, g.colorAlpha.z}, g.colorAlpha.w, 0.4f);
+                       {kGhostXZScale * sc, kGhostYScale * sc, kGhostXZScale * sc}, g.yawMeta.x,
+                       {g.colorAlpha.x, g.colorAlpha.y, g.colorAlpha.z}, g.colorAlpha.w, kGhostEmis);
         }
     }
 
     // RSS Safety Carpet (follows curved road / planned trajectory polyline from front bumper)
     if (toggles.showRss) {
-        const EgoState& ego = world.ego();
         Vec3 rssCol{0.024f, 0.714f, 0.831f};
-        float alpha = 0.24f;
-        if (ego.aebActive || ego.behaviorState == "COLLISION_CONTACT") {
-            rssCol = {0.957f, 0.247f, 0.369f}; alpha = 0.45f;
-        } else if (ego.behaviorState == "YIELDING_PEDESTRIAN" || ego.behaviorState == "RED_LIGHT_HOLD" ||
-                   ego.behaviorState == "STOP_SIGN_HOLD" || ego.behaviorState == "FOLLOWING_LEAD") {
-            rssCol = {0.961f, 0.620f, 0.043f}; alpha = 0.32f;
+        float alpha = kRssNominalAlpha;
+        if (rssBucket == kRssBucketAeb) {
+            rssCol = {0.957f, 0.247f, 0.369f};
+            alpha = kRssAebAlpha;
+        } else if (rssBucket == kRssBucketYield) {
+            rssCol = {0.961f, 0.620f, 0.043f};
+            alpha = kRssYieldAlpha;
         }
-        if (cmd.rssCarpetPoints.size() >= 2) {
+        if (hasCarpet) {
             appendCurvedCarpet(voxelVertsScratch_, voxelIdxScratch_, cmd.rssCarpetPoints,
-                               cmd.rssCarpetHalfWidth, 0.02f, rssCol, alpha, 0.35f);
+                               cmd.rssCarpetHalfWidth, kCarpetHalfH, rssCol, alpha, kCarpetEmis,
+                               carpetLeftScratch_, carpetRightScratch_, carpetTangScratch_);
             const size_t nPts = cmd.rssCarpetPoints.size();
-            const Vec3& pPrev = cmd.rssCarpetPoints[nPts - 2];
-            const Vec3& pTip = cmd.rssCarpetPoints[nPts - 1];
+            const Vec3& pPrev = cmd.rssCarpetPoints[nPts - 2u];
+            const Vec3& pTip = cmd.rssCarpetPoints[nPts - 1u];
             const float endYaw = std::atan2(pTip.x - pPrev.x, pTip.z - pPrev.z);
             appendCube(voxelVertsScratch_, voxelIdxScratch_,
-                       {pTip.x, 0.12f, pTip.z},
-                       {cmd.rssCarpetHalfWidth * 2.18f, 0.14f, 0.22f}, endYaw, rssCol, 0.88f, 0.75f);
+                       {pTip.x, kTipBarY, pTip.z},
+                       {cmd.rssCarpetHalfWidth * kTipBarWScale, kTipBarH, kTipBarL},
+                       endYaw, rssCol, kTipBarAlpha, kTipBarEmis);
         } else {
-            const float envLen = std::max(1.2f, std::min(ego.rssSafeDist, ego.minObstacleDist + 0.5f));
             const float sinE = std::sin(ego.yaw), cosE = std::cos(ego.yaw);
-            const float centerFwd = 3.45f + envLen * 0.5f;
+            const float centerFwd = kFallbackFwdStartM + fallbackEnvLen * kHalf;
             appendCube(voxelVertsScratch_, voxelIdxScratch_,
-                       {ego.pos.x + sinE * centerFwd, 0.08f, ego.pos.z + cosE * centerFwd},
-                       {2.15f, 0.04f, envLen}, ego.yaw, rssCol, alpha, 0.35f);
-            const float barFwd = 3.45f + envLen;
+                       {ego.pos.x + sinE * centerFwd, kFallbackCubeY, ego.pos.z + cosE * centerFwd},
+                       {kFallbackCubeW, kFallbackCubeH, fallbackEnvLen}, ego.yaw, rssCol, alpha, kCarpetEmis);
+            const float barFwd = kFallbackFwdStartM + fallbackEnvLen;
             appendCube(voxelVertsScratch_, voxelIdxScratch_,
-                       {ego.pos.x + sinE * barFwd, 0.12f, ego.pos.z + cosE * barFwd},
-                       {2.35f, 0.14f, 0.22f}, ego.yaw, rssCol, 0.88f, 0.75f);
+                       {ego.pos.x + sinE * barFwd, kTipBarY, ego.pos.z + cosE * barFwd},
+                       {kFallbackBarW, kTipBarH, kTipBarL}, ego.yaw, rssCol, kTipBarAlpha, kTipBarEmis);
         }
     }
 
@@ -939,10 +1079,13 @@ void VulkanViewer::buildVoxelAndGhostGeometry(const SimConfig& cfg, const WorldE
         voxelIB_.upload(voxelIdxScratch_.data(), voxelIdxScratch_.size() * sizeof(uint32_t));
         uploadedVoxelIdxCount_ = static_cast<uint32_t>(voxelIdxScratch_.size());
     }
+    lastVoxelOverlayKey_ = cacheKey;
+    hasVoxelOverlayCache_ = true;
 }
 
 void VulkanViewer::build3DLines(const SimConfig& cfg, const WorldEngine& world, const PerceptionFrameOutput& perc,
-                                const PlannerCommand& cmd, const ViewerToggleState& toggles) {
+                                const PlannerCommand& cmd, const ViewerToggleState& toggles,
+                                const VisualWorldPoseView* visualPose) {
     lineVertsScratch_.clear();
 
     if (toggles.viewMode == ViewMode::FsdVoxel) {
@@ -989,7 +1132,7 @@ void VulkanViewer::build3DLines(const SimConfig& cfg, const WorldEngine& world, 
     if (toggles.showFlow) {
         for (const auto& tr : perc.tracks) {
             const float spd = std::hypot(tr.worldVel.x, tr.worldVel.z);
-            if (spd < 0.3f) continue;
+            if (tr.headingLocked || spd < kMinTrackFlowArrowSpeedMs) continue;
             const Vec3 p0{tr.worldPos.x, 1.45f, tr.worldPos.z};
             const Vec3 p1{tr.worldPos.x + tr.worldVel.x * 0.8f, 1.45f, tr.worldPos.z + tr.worldVel.z * 0.8f};
             lineVertsScratch_.push_back({p0.x, p0.y, p0.z, 0.91f, 0.47f, 0.98f, 0.95f});
@@ -1045,7 +1188,9 @@ void VulkanViewer::build3DLines(const SimConfig& cfg, const WorldEngine& world, 
     }
 
     if (toggles.showFrustums) {
-        const Mat4 worldFromSprung = world.getEgoSprungWorldMatrix();
+        const Mat4 worldFromSprung = (visualPose && visualPose->ego)
+            ? WorldEngine::egoSprungWorldMatrixFor(*visualPose->ego)
+            : world.getEgoSprungWorldMatrix();
         for (int c = 0; c < 8; ++c) {
             const auto& spec = cfg.cameras[c];
             const auto intr = spec.intrinsics(cfg.camWidth, cfg.camHeight);
@@ -1110,7 +1255,7 @@ void VulkanViewer::uiLine(float x0, float y0, float x1, float y1, float t, Vec4 
     uiIdxScratch_.push_back(b + 0); uiIdxScratch_.push_back(b + 2); uiIdxScratch_.push_back(b + 3);
 }
 
-void VulkanViewer::uiText(float x, float y, float scale, Vec4 col, const std::string& text) {
+void VulkanViewer::uiText(float x, float y, float scale, Vec4 col, std::string_view text) {
     float cx = x;
     const float adv = 6.0f * scale;
     const float cw = 7.0f * scale;
@@ -1173,7 +1318,7 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
         }
     };
 
-    auto addChipButton = [&](float bx, float by, float bw, float bh, const std::string& label,
+    auto addChipButton = [&](float bx, float by, float bw, float bh, std::string_view label,
                              bool active, Vec4 activeBg, Vec4 activeBorder, UiAction act, int param = 0) {
         const Vec4 bg = active ? activeBg : Vec4{0.08f, 0.12f, 0.19f, 0.92f};
         const Vec4 bd = active ? activeBorder : Vec4{0.24f, 0.30f, 0.40f, 0.90f};
@@ -1184,7 +1329,7 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
         uiButtonsScratch_.push_back({bx, by, bw, bh, act, param});
     };
 
-    auto addCheckbox = [&](float cxBox, float cyBox, float cwBox, const std::string& label,
+    auto addCheckbox = [&](float cxBox, float cyBox, float cwBox, std::string_view label,
                            bool checked, Vec4 dotCol, UiAction act) {
         const float ch = 18.0f;
         uiRect(cxBox, cyBox, cwBox, ch, checked ? Vec4{0.06f, 0.14f, 0.21f, 0.78f} : Vec4{0.05f, 0.08f, 0.13f, 0.65f});
@@ -1242,6 +1387,10 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
     }
 
     // 3. Camera Overlays, Clickable Card Registration, Titles & Soil Badges
+    if (toggles.camOverlay == CamOverlayMode::VoxelReproj) {
+        gaussian_overlay::collectReprojOverlayPoints(
+            perc.activeVoxels, perc.v15Gaussians, kMaxReprojOverlayPoints, reprojPtsScratch_);
+    }
     for (int c = 0; c < 8; ++c) {
         const float cx = pad + 10.0f + static_cast<float>(c) * (cardW + cardGap);
         const float cy = cardY;
@@ -1250,8 +1399,11 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
         uiButtonsScratch_.push_back({cx, cy, cardW, camImgH + 14.0f, UiAction::SelectCam, c});
 
         uiRect(cx, cy, cardW, 14.0f, sel ? Vec4{0.06f, 0.22f, 0.34f, 0.96f} : Vec4{0.02f, 0.04f, 0.08f, 0.95f});
-        uiText(cx + 4.0f, cy + 3.0f, 1.15f, {0.88f, 0.92f, 0.96f, 1.0f},
-               cfg.cameras[c].shortName + " " + std::to_string(static_cast<int>(cfg.cameras[c].hfovDeg)) + "d");
+        char camTitleBuf[kHudTextBufSize];
+        std::snprintf(camTitleBuf, sizeof(camTitleBuf), "%s %dd",
+                      cfg.cameras[c].shortName.c_str(),
+                      static_cast<int>(cfg.cameras[c].hfovDeg));
+        uiText(cx + 4.0f, cy + 3.0f, 1.15f, {0.88f, 0.92f, 0.96f, 1.0f}, camTitleBuf);
 
         const float wCam = perc.soilCameras[c].tokenWeight;
         if (wCam < 0.70f || cfg.cameras[c].soiled) {
@@ -1305,8 +1457,6 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
                 }
             }
         } else if (toggles.camOverlay == CamOverlayMode::VoxelReproj) {
-            gaussian_overlay::collectReprojOverlayPoints(
-              perc.activeVoxels, perc.v15Gaussians, 220u, reprojPtsScratch_);
             for (const auto& pt : reprojPtsScratch_) {
                 Vec2 px;
                 float depth = 0.0f;
@@ -1359,8 +1509,8 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
   }
   ly += kModeRowAdvY;
 
-  const std::string resLbl = "Res:" + std::to_string(rig.camWidth()) + "x" +
-                             std::to_string(rig.camHeight());
+    char resLbl[kHudTextBufSize];
+    std::snprintf(resLbl, sizeof(resLbl), "Res:%dx%d", rig.camWidth(), rig.camHeight());
     const bool isAuto = (cfg.driveMode == "auto");
     addChipButton(pad + 10.0f, ly, thirdW, 22.0f, resLbl,
                   rig.camWidth() != cfg.camWidth,
@@ -1418,10 +1568,23 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
         totMs += kv.second;
         ++sIdx;
     }
+    constexpr float kGpuStageRowStepY = 14.5f;
+    constexpr float kTotalGpuOffsetY = 4.0f;
+    constexpr float kFrameHudOffsetY = 19.0f;
+    constexpr float kHudMetricsScale = 1.25f;
     const float rowsUsed = static_cast<float>((sIdx + 1) / 2);
-    char totBuf[64];
-    std::snprintf(totBuf, sizeof(totBuf), "TOTAL GPU: %.2f ms (%.0f Hz)", totMs, 1000.0 / std::max(0.5, totMs));
-    uiText(pad + 10.0f, ly + rowsUsed * 14.5f + 4.0f, 1.25f, {0.20f, 0.83f, 0.60f, 1.0f}, totBuf);
+    char totBuf[kHudTextBufSize];
+    std::snprintf(totBuf, sizeof(totBuf), "TOTAL GPU: %.2f ms (%.0f Hz)",
+                  totMs, kMsPerSecond / std::max(kMinDivisorMs, totMs));
+    uiText(pad + 10.0f, ly + rowsUsed * kGpuStageRowStepY + kTotalGpuOffsetY,
+           kHudMetricsScale, {0.20f, 0.83f, 0.60f, 1.0f}, totBuf);
+    if (emaFrameMs_ > 0.0) {
+        char frameBuf[kHudTextBufSize];
+        std::snprintf(frameBuf, sizeof(frameBuf), "FRAME: %.2f ms (%.0f FPS)",
+                      emaFrameMs_, kMsPerSecond / std::max(kMinDivisorMs, emaFrameMs_));
+        uiText(pad + 10.0f, ly + rowsUsed * kGpuStageRowStepY + kFrameHudOffsetY,
+               kHudMetricsScale, kFrameHudCol, frameBuf);
+    }
 
     // 5. Right Floating Panel: Dynamics, RSS, Perception Metrics & Camera Calib Inspector
     const float rPanW = 345.0f;
@@ -1434,7 +1597,9 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
 
     const EgoState& ego = world.ego();
     const Vec4 stateCol = aebWarn ? Vec4{0.96f, 0.25f, 0.37f, 1.0f} : Vec4{0.20f, 0.83f, 0.60f, 1.0f};
-    uiText(rx + 10.0f, ry + 10.0f, 1.45f, stateCol, "STATE: " + ego.behaviorState);
+    char stateBuf[kHudTextBufSize];
+    std::snprintf(stateBuf, sizeof(stateBuf), "STATE: %s", ego.behaviorState.c_str());
+    uiText(rx + 10.0f, ry + 10.0f, 1.45f, stateCol, stateBuf);
 
     char dBuf[96];
     std::snprintf(dBuf, sizeof(dBuf), "Vel: %.1f m/s (%.1f mph)  Acc: %+.1f", ego.speed, ego.speed * 2.23694f, ego.accel);
@@ -1458,7 +1623,9 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
     const auto& spec = cfg.cameras[sc];
     const auto intr = spec.intrinsics(rig.camWidth(), rig.camHeight());
     const auto& scSoil = perc.soilCameras[sc];
-    uiText(rx + 10.0f, ry + 132.0f, 1.35f, {0.98f, 0.75f, 0.14f, 1.0f}, "CALIB: " + spec.id);
+    char calibBuf[kHudTextBufSize];
+    std::snprintf(calibBuf, sizeof(calibBuf), "CALIB: %s", spec.id.c_str());
+    uiText(rx + 10.0f, ry + 132.0f, 1.35f, {0.98f, 0.75f, 0.14f, 1.0f}, calibBuf);
     std::snprintf(dBuf, sizeof(dBuf), "fx=%.1f fy=%.1f cx=%.0f cy=%.0f", intr.fx, intr.fy, intr.cx, intr.cy);
     uiText(rx + 10.0f, ry + 152.0f, 1.2f, {0.65f, 0.92f, 0.98f, 1.0f}, dBuf);
     std::snprintf(dBuf, sizeof(dBuf), "Pos:[%.2f, %.2f, %.2f] RPY:[%.1f, %.1f, %.1f]",
@@ -1471,8 +1638,12 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
                   scSoil.meanSoilProb, scSoil.tokenWeight, scSoil.meanEpistemicVar);
     uiText(rx + 10.0f, ry + 206.0f, 1.25f, scSoil.tokenWeight < 0.7f ? Vec4{0.98f, 0.45f, 0.15f, 1.0f} : Vec4{0.20f, 0.83f, 0.60f, 1.0f}, dBuf);
 
+    char soilBtnBuf[kHudTextBufSize];
+    std::snprintf(soilBtnBuf, sizeof(soilBtnBuf),
+                  spec.soiled ? "C: Clean %s Lens" : "C: Soil / Mud %s Lens",
+                  spec.shortName.c_str());
     addChipButton(rx + 10.0f, ry + 234.0f, rPanW - 20.0f, 26.0f,
-                  spec.soiled ? ("C: Clean " + spec.shortName + " Lens") : ("C: Soil / Mud " + spec.shortName + " Lens"),
+                  soilBtnBuf,
                   spec.soiled, {0.55f, 0.24f, 0.06f, 0.95f}, {0.98f, 0.55f, 0.15f, 1.0f},
                   UiAction::ToggleSoilSelected);
 
@@ -1594,7 +1765,22 @@ void VulkanViewer::buildUiOverlay(const SimConfig& cfg, const WorldEngine& world
 
 void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, const CameraRigRenderer& rig,
                                const PerceptionFrameOutput& perc, const PlannerCommand& cmd,
-                               const ViewerToggleState& toggles, const std::string& toastMsg) {
+                               const ViewerToggleState& toggles, const std::string& toastMsg,
+                               const VisualWorldPoseView* visualPose) {
+    const auto renderNow = std::chrono::steady_clock::now();
+    if (hasLastRenderTick_) {
+        const double rawFrameMs =
+            std::chrono::duration<double, std::milli>(renderNow - lastRenderTick_).count();
+        if (std::isfinite(rawFrameMs) &&
+            rawFrameMs >= kMinValidFrameMs && rawFrameMs <= kMaxValidFrameMs) {
+            emaFrameMs_ = (emaFrameMs_ <= 0.0)
+                ? rawFrameMs
+                : ((1.0 - kFrameMsEmaAlpha) * emaFrameMs_ + kFrameMsEmaAlpha * rawFrameMs);
+        }
+    }
+    lastRenderTick_ = renderNow;
+    hasLastRenderTick_ = true;
+
     if (framebufferResized_) {
         framebufferResized_ = false;
         recreateSwapchain();
@@ -1616,22 +1802,34 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     }
     VK_CHECK(vkResetFences(ctx_->device(), 1, &inFlightFence_));
 
+  bool recordRealityUpload = false;
   if (perc.v15.active &&
       perc.v15RealityRgba.size() == v15_hud::kRealityExpectedBytes) {
-    realityImg_.uploadRGBA8(perc.v15RealityRgba.data(), v15_hud::kRealityTexW,
-                            v15_hud::kRealityTexH);
-    realityFrameValid_ = true;
+    const bool seqChanged =
+      perc.frameSeq == kUnsetRealityUploadSeq ||
+      perc.frameSeq != lastRealityUploadSeq_;
+    if (!realityFrameValid_ || seqChanged) {
+      realityStagingBuf_.upload(
+        perc.v15RealityRgba.data(), v15_hud::kRealityExpectedBytes);
+      realityFrameValid_ = true;
+      lastRealityUploadSeq_ = perc.frameSeq;
+      recordRealityUpload = true;
+    }
   } else if (perc.v15.active && realityFrameValid_) {
-    realityImg_.uploadRGBA8(realityBlankScratch_.data(), v15_hud::kRealityTexW,
-                            v15_hud::kRealityTexH);
+    realityStagingBuf_.upload(
+      realityBlankScratch_.data(), v15_hud::kRealityExpectedBytes);
     realityFrameValid_ = false;
+    lastRealityUploadSeq_ = perc.frameSeq;
+    recordRealityUpload = true;
   }
 
     dynVertsScratch_.clear();
     dynIdxScratch_.clear();
-    world.appendDynamicGeometry(dynVertsScratch_, dynIdxScratch_, toggles.viewMode == ViewMode::FsdVoxel);
+    world.appendDynamicGeometry(
+        dynVertsScratch_, dynIdxScratch_, toggles.viewMode == ViewMode::FsdVoxel, true, visualPose);
     uploadedDynIdxCount_ = 0u;
-    if (!dynVertsScratch_.empty() && dynVertsScratch_.size() <= 65536 && dynIdxScratch_.size() <= 262144) {
+    if (!dynVertsScratch_.empty() && dynVertsScratch_.size() <= kMaxDynWorldVerts &&
+        dynIdxScratch_.size() <= kMaxDynWorldIndices) {
         dynWorldVB_.upload(dynVertsScratch_.data(), dynVertsScratch_.size() * sizeof(SceneVertex));
         dynWorldIB_.upload(dynIdxScratch_.data(), dynIdxScratch_.size() * sizeof(uint32_t));
         uploadedDynIdxCount_ = static_cast<uint32_t>(dynIdxScratch_.size());
@@ -1639,22 +1837,22 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
 
     lastGaussianCount_ = perc.v15Gaussians.size();
     buildVoxelAndGhostGeometry(cfg, world, perc, cmd, toggles);
-    build3DLines(cfg, world, perc, cmd, toggles);
+    build3DLines(cfg, world, perc, cmd, toggles, visualPose);
     buildUiOverlay(cfg, world, rig, perc, cmd, toggles, toastMsg);
 
-    const EgoState& ego = world.ego();
-    const Vec3 target{ego.pos.x + std::sin(ego.yaw) * 3.0f, 1.2f, ego.pos.z + std::cos(ego.yaw) * 3.0f};
+    const EgoState& camEgo = (visualPose && visualPose->ego) ? *visualPose->ego : world.ego();
+    const Vec3 target{camEgo.pos.x + std::sin(camEgo.yaw) * 3.0f, 1.2f, camEgo.pos.z + std::cos(camEgo.yaw) * 3.0f};
     Vec3 camEye{};
     if (toggles.viewMode == ViewMode::BevTactical) {
-        camEye = {ego.pos.x + std::sin(ego.yaw) * 6.0f, 34.0f, ego.pos.z + std::cos(ego.yaw) * 6.0f - 0.1f};
+        camEye = {camEgo.pos.x + std::sin(camEgo.yaw) * 6.0f, 34.0f, camEgo.pos.z + std::cos(camEgo.yaw) * 6.0f - 0.1f};
     } else {
-        const float totalYaw = ego.yaw + kPi + orbitYaw_;
+        const float totalYaw = camEgo.yaw + kPi + orbitYaw_;
         const float horizDist = std::cos(orbitPitch_) * orbitDist_;
         const float vertDist = std::sin(orbitPitch_) * orbitDist_;
         camEye = {target.x + std::sin(totalYaw) * horizDist, std::max(1.2f, target.y + vertDist), target.z + std::cos(totalYaw) * horizDist};
     }
     const Vec3 lookTarget = (toggles.viewMode == ViewMode::BevTactical)
-                          ? Vec3{ego.pos.x + std::sin(ego.yaw) * 6.0f, 0.0f, ego.pos.z + std::cos(ego.yaw) * 6.0f}
+                          ? Vec3{camEgo.pos.x + std::sin(camEgo.yaw) * 6.0f, 0.0f, camEgo.pos.z + std::cos(camEgo.yaw) * 6.0f}
                           : target;
 
     const float vfov = degToRad(52.0f);
@@ -1668,6 +1866,12 @@ void VulkanViewer::renderFrame(const SimConfig& cfg, const WorldEngine& world, c
     VK_CHECK(vkResetCommandBuffer(frameCmd_, 0));
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
     VK_CHECK(vkBeginCommandBuffer(frameCmd_, &bi));
+
+    if (recordRealityUpload) {
+      realityImg_.recordUploadFromBuffer(
+        frameCmd_, realityStagingBuf_,
+        v15_hud::kRealityTexW, v15_hud::kRealityTexH);
+    }
 
     const bool isFsd = (toggles.viewMode == ViewMode::FsdVoxel);
     const bool darkSky = isFsd || cfg.isNightGlare();

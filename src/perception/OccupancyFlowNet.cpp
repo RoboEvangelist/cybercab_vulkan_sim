@@ -2,10 +2,14 @@
 #include "perception/BEVFormer.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace cybercab {
 
 namespace {
+
+constexpr float kMinActiveVoxelConf = 0.08f;
+constexpr float kMinDynamicActiveVoxelConf = 0.10f;
 
 struct alignas(16) OccPC {
     Mat4 prevEgoFromCurrEgo;
@@ -204,6 +208,16 @@ void OccupancyFlowNet::recordDispatch(VkCommandBuffer cmd, const SimConfig& cfg,
     cmdComputeBarrier(cmd);
 }
 
+bool OccupancyFlowNet::shouldEmitReadbackVoxel(SemanticClass sem, float conf) noexcept {
+    if (!std::isfinite(conf) || sem == SemanticClass::Empty) {
+        return false;
+    }
+    const bool isDynamicAgent =
+        (sem == SemanticClass::Vehicle || sem == SemanticClass::Pedestrian);
+    const float minConf = isDynamicAgent ? kMinDynamicActiveVoxelConf : kMinActiveVoxelConf;
+    return conf > minConf;
+}
+
 void OccupancyFlowNet::readbackVoxels(const SimConfig& cfg, const EgoState& ego,
                                       std::vector<ActiveVoxel>& outObserved,
                                       std::vector<ActiveVoxel>& outShadows) const {
@@ -242,10 +256,11 @@ void OccupancyFlowNet::readbackVoxels(const SimConfig& cfg, const EgoState& ego,
             for (int iz = 0; iz < nz_; ++iz) {
                 const size_t idx = (static_cast<size_t>(ix) * ny_ + iy) * nz_ + iz;
                 const float conf = statePtr[idx].y;
-                if (conf <= 0.08f) continue;
+                if (conf <= kMinActiveVoxelConf) continue;
 
                 const int semInt = static_cast<int>(std::round(statePtr[idx].x));
                 const SemanticClass sem = static_cast<SemanticClass>(semInt);
+                if (!shouldEmitReadbackVoxel(sem, conf)) continue;
                 const float wy = ego.pos.y + cfg.occMinZ + (static_cast<float>(iz) + 0.5f) * cfg.occStepZ;
 
                 const ActiveVoxel v{

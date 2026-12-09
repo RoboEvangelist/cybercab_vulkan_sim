@@ -12,8 +12,10 @@
 #include "world/WorldEngine.hpp"
 #include <SDL2/SDL.h>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cybercab {
@@ -125,7 +127,18 @@ public:
 
     void renderFrame(const SimConfig& cfg, const WorldEngine& world, const CameraRigRenderer& rig,
                      const PerceptionFrameOutput& perc, const PlannerCommand& cmd,
-                     const ViewerToggleState& toggles, const std::string& toastMsg);
+                     const ViewerToggleState& toggles, const std::string& toastMsg,
+                     const VisualWorldPoseView* visualPose = nullptr);
+
+    static VkPresentModeKHR choosePreferredPresentMode(
+        const std::vector<VkPresentModeKHR>& availableModes) noexcept {
+        for (const VkPresentModeKHR mode : availableModes) {
+            if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                return VK_PRESENT_MODE_MAILBOX_KHR;
+            }
+        }
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
 
     SDL_Window* window() const { return window_; }
     void refreshCameraDescriptors(const CameraRigRenderer& rig);
@@ -155,6 +168,8 @@ private:
 
     VulkanImage fontAtlas_;
     VulkanImage realityImg_;
+    VulkanBuffer realityStagingBuf_;
+    uint64_t lastRealityUploadSeq_ = 0u;
     bool realityFrameValid_ = false;
     std::vector<uint8_t> realityBlankScratch_;
 
@@ -182,6 +197,70 @@ private:
     struct PanelBounds { float x, y, w, h; };
     std::vector<PanelBounds> uiPanelsScratch_;
     std::vector<gaussian_overlay::ReprojOverlayPoint> reprojPtsScratch_;
+    std::vector<Vec3> carpetLeftScratch_;
+    std::vector<Vec3> carpetRightScratch_;
+    std::vector<Vec3> carpetTangScratch_;
+
+    struct VoxelOverlayCacheKey {
+        uint64_t frameSeq = 0u;
+        ViewMode viewMode = ViewMode::Chase3D;
+        bool showVoxels = false;
+        bool showGaussians = false;
+        bool showShadows = false;
+        bool showWorldGhosts = false;
+        bool showRss = false;
+        bool useGfStep = false;
+        float stepX = 0.0f;
+        float stepY = 0.0f;
+        float stepZ = 0.0f;
+        float voxelEgoYaw = 0.0f;
+        size_t activeVoxelCount = 0u;
+        size_t gaussianCount = 0u;
+        size_t shadowVoxelCount = 0u;
+        size_t ghostCount = 0u;
+        uint8_t rssStyleBucket = 0u;
+        size_t carpetPtCount = 0u;
+        float carpetHalfWidth = 0.0f;
+        float carpetFirstX = 0.0f, carpetFirstY = 0.0f, carpetFirstZ = 0.0f;
+        float carpetLastX = 0.0f, carpetLastY = 0.0f, carpetLastZ = 0.0f;
+        float fallbackEgoX = 0.0f, fallbackEgoZ = 0.0f, fallbackEnvLen = 0.0f;
+
+        bool operator==(const VoxelOverlayCacheKey& o) const noexcept {
+            return frameSeq == o.frameSeq &&
+                   viewMode == o.viewMode &&
+                   showVoxels == o.showVoxels &&
+                   showGaussians == o.showGaussians &&
+                   showShadows == o.showShadows &&
+                   showWorldGhosts == o.showWorldGhosts &&
+                   showRss == o.showRss &&
+                   useGfStep == o.useGfStep &&
+                   stepX == o.stepX &&
+                   stepY == o.stepY &&
+                   stepZ == o.stepZ &&
+                   voxelEgoYaw == o.voxelEgoYaw &&
+                   activeVoxelCount == o.activeVoxelCount &&
+                   gaussianCount == o.gaussianCount &&
+                   shadowVoxelCount == o.shadowVoxelCount &&
+                   ghostCount == o.ghostCount &&
+                   rssStyleBucket == o.rssStyleBucket &&
+                   carpetPtCount == o.carpetPtCount &&
+                   carpetHalfWidth == o.carpetHalfWidth &&
+                   carpetFirstX == o.carpetFirstX &&
+                   carpetFirstY == o.carpetFirstY &&
+                   carpetFirstZ == o.carpetFirstZ &&
+                   carpetLastX == o.carpetLastX &&
+                   carpetLastY == o.carpetLastY &&
+                   carpetLastZ == o.carpetLastZ &&
+                   fallbackEgoX == o.fallbackEgoX &&
+                   fallbackEgoZ == o.fallbackEgoZ &&
+                   fallbackEnvLen == o.fallbackEnvLen;
+        }
+    };
+    VoxelOverlayCacheKey lastVoxelOverlayKey_{};
+    bool hasVoxelOverlayCache_ = false;
+    std::chrono::steady_clock::time_point lastRenderTick_{};
+    bool hasLastRenderTick_ = false;
+    double emaFrameMs_ = 0.0;
 
     VkSemaphore imageAvailSem_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> renderDoneSems_;
@@ -216,7 +295,8 @@ private:
                                     const PerceptionFrameOutput& perc,
                                     const PlannerCommand& cmd, const ViewerToggleState& toggles);
     void build3DLines(const SimConfig& cfg, const WorldEngine& world, const PerceptionFrameOutput& perc,
-                      const PlannerCommand& cmd, const ViewerToggleState& toggles);
+                      const PlannerCommand& cmd, const ViewerToggleState& toggles,
+                      const VisualWorldPoseView* visualPose = nullptr);
     void buildUiOverlay(const SimConfig& cfg, const WorldEngine& world, const CameraRigRenderer& rig,
                         const PerceptionFrameOutput& perc, const PlannerCommand& cmd,
                         const ViewerToggleState& toggles, const std::string& toastMsg);
@@ -225,7 +305,7 @@ private:
     void uiRect(float x, float y, float w, float h, Vec4 col);
     void uiRectOutline(float x, float y, float w, float h, float t, Vec4 col);
     void uiLine(float x0, float y0, float x1, float y1, float t, Vec4 col);
-    void uiText(float x, float y, float scale, Vec4 col, const std::string& text);
+    void uiText(float x, float y, float scale, Vec4 col, std::string_view text);
     void uiTexQuad(float x, float y, float w, float h, Vec4 tint);
 };
 

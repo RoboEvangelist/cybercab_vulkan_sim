@@ -2,6 +2,7 @@
 
 #include "perception/BEVFormer.hpp"
 #include "perception/GaussianSpatialFilter.hpp"
+#include "perception/HeadingMath.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,19 @@ constexpr float kVoxelStepExpandFrac = 0.50f;
 constexpr float kVoxelClusterExpandFrac = 0.35f;
 constexpr float kMaxVoxelClusterScaleXZ = 0.90f;
 constexpr float kMaxClusterExtentM = 4.20f;
+constexpr float kVehicleTrackDupScale = 1.85f;
+constexpr float kNonVehicleTrackDupScale = 1.55f;
+constexpr size_t kMinDenseSceneVoxelCount = 24u;
+constexpr float kVehicleClusterTrackMatchRadiusM = 6.5f;
+constexpr float kVehicleClusterMaxOffRoadAbsYM = 4.4f;
+constexpr float kVehicleClusterMinRearEgoXM = -8.0f;
+constexpr float kIsolatedStaticMinHeightM = 2.0f;
+constexpr float kIsolatedStaticMinEgoXM = -1.5f;
+constexpr float kIsolatedStaticOffRoadAbsYM = 4.6f;
+constexpr int kMinOffRoadStaticClusterSize = 2;
+constexpr float kElevatedStaticNearTrackMinYM = 1.35f;
+constexpr float kStaticNearActiveTrackRadiusM = 4.2f;
+constexpr float kClusterDuplicateMergeFrac = 0.75f;
 
 bool areVoxelClassesMergeable(SemanticClass a, SemanticClass b) {
     if (a == b) return true;
@@ -51,7 +65,7 @@ bool nearExistingGaussian(const SpatialHashIndex3D& gaussianHash,
     const float dy = g.mean.y - pos.y;
     const float dz = g.mean.z - pos.z;
     const float dupScale = g.fromTrack
-      ? ((gSem == SemanticClass::Vehicle) ? 1.85f : 1.55f)
+      ? ((gSem == SemanticClass::Vehicle) ? kVehicleTrackDupScale : kNonVehicleTrackDupScale)
       : kTrackDuplicateRadScale;
     const float scaleR = std::max(radiusM, dupScale * std::max(g.scale.x, g.scale.z));
     if ((dx * dx + dy * dy + dz * dz) <= std::max(rSq, scaleR * scaleR)) {
@@ -69,6 +83,25 @@ bool isNearActiveVehicleTrackXZ(const std::vector<Track3D>& tracks,
                                 float radiusM) {
   for (const auto& tr : tracks) {
     if (!isConfirmedVehicleTrack(tr)) {
+      continue;
+    }
+    if (std::hypot(wx - tr.worldPos.x, wz - tr.worldPos.z) <= radiusM) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isNearAnyVehicleTrackXZ(const Mat4& isoFromWorld,
+                             const std::vector<Track3D>& tracks,
+                             float wx,
+                             float wz,
+                             float radiusM) {
+  for (const auto& tr : tracks) {
+    if (tr.semantic != SemanticClass::Vehicle ||
+        shouldSkipTrackForGaussian(isoFromWorld, tr) ||
+        !std::isfinite(tr.worldPos.x) ||
+        !std::isfinite(tr.worldPos.z)) {
       continue;
     }
     if (std::hypot(wx - tr.worldPos.x, wz - tr.worldPos.z) <= radiusM) {
@@ -101,11 +134,19 @@ void VoxelToGaussianInit::seedSemanticLogits(Gaussian3DPrimitive& g,
 Gaussian3DPrimitive VoxelToGaussianInit::makeSeedFromTrack(const Track3D& tr, uint32_t /*maxClasses*/) {
     Gaussian3DPrimitive g{};
     const float hy = std::max(kTrackSeedScaleFloorY, tr.halfExtents.y);
+    float hx = std::max(kTrackSeedScaleFloorXZ, tr.halfExtents.x);
+    float hz = std::max(kTrackSeedScaleFloorXZ, tr.halfExtents.z);
+    if (tr.semantic == SemanticClass::Vehicle) {
+        const MarginalizedHalfExtents marg = marginalizeHalfExtentsByYawSigma(
+            hx, hz, tr.yawSigmaRad, kGaussianYawUncertScale, kGaussianYawUncertMaxSigRad);
+        hx = marg.hx;
+        hz = marg.hz;
+    }
     g.mean = {tr.worldPos.x, std::max(kTrackSeedCenterYFloor, hy), tr.worldPos.z};
     g.scale = {
-        clampf(std::max(kTrackSeedScaleFloorXZ, tr.halfExtents.x), kDefaultMinScaleM, kDefaultMaxScaleM),
+        clampf(hx, kDefaultMinScaleM, kDefaultMaxScaleM),
         clampf(hy, kDefaultMinScaleM, kDefaultMaxScaleM),
-        clampf(std::max(kTrackSeedScaleFloorXZ, tr.halfExtents.z), kDefaultMinScaleM, kDefaultMaxScaleM)
+        clampf(hz, kDefaultMinScaleM, kDefaultMaxScaleM)
     };
     g.rot = Quat3D::fromYaw(tr.yaw);
     g.opacity = clampf(kTrackOpacityBase + kTrackOpacityGain * tr.score, kMinGaussianOpacity, kMaxGaussianOpacity);
@@ -180,8 +221,7 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
     const Mat4 isoFromWorld = BEVFormer::worldFromIsoEgo(ego).inverseRigid();
     for (const auto& tr : tracks) {
       if (outGaussians.size() >= cap) break;
-      if (tr.state == TrackState::Removed ||
-          isUnconfirmedOffRoadVehicleTrack(isoFromWorld, tr)) {
+      if (shouldSkipTrackForGaussian(isoFromWorld, tr)) {
         continue;
       }
       Gaussian3DPrimitive g = makeSeedFromTrack(tr, kNumGaussianSemClasses);
@@ -249,7 +289,12 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
         const auto& v = voxels[j];
         if (!areVoxelClassesMergeable(seed.sem, v.sem)) return true;
         const Vec3 delta{v.wx - seed.wx, v.wy - seed.wy, v.wz - seed.wz};
-        if (delta.normSq() > mergeRadSq) return true;
+        const bool isSignPole =
+          (seed.sem == SemanticClass::SignalSign && v.sem == SemanticClass::SignalSign);
+        const float distSq = isSignPole
+          ? (delta.x * delta.x + delta.z * delta.z)
+          : delta.normSq();
+        if (distSq > mergeRadSq) return true;
 
         visitedScratch_[j] = 1u;
         ++clusterCount;
@@ -275,19 +320,39 @@ uint32_t VoxelToGaussianInit::initialize(const SimConfig& cfg,
       for (uint32_t c = 0u; c < kNumGaussianSemClasses; ++c) {
         if (classWeight[c] > classWeight[domCls]) domCls = c;
       }
-      const SemanticClass domSem = static_cast<SemanticClass>(domCls);
-      if (voxels.size() > 24u && domSem == SemanticClass::Static) {
+      SemanticClass domSem = static_cast<SemanticClass>(domCls);
+      if (voxels.size() > kMinDenseSceneVoxelCount && domSem == SemanticClass::Vehicle) {
+        if (!isNearAnyVehicleTrackXZ(
+              isoFromWorld, tracks, mean.x, mean.z, kVehicleClusterTrackMatchRadiusM)) {
+          if (!tracks.empty() ||
+              std::abs(seed.egoY) >= kVehicleClusterMaxOffRoadAbsYM ||
+              seed.egoX <= kVehicleClusterMinRearEgoXM) {
+            continue;
+          }
+          domCls = static_cast<uint32_t>(SemanticClass::Static);
+          domSem = SemanticClass::Static;
+          classWeight.fill(0.0f);
+          classWeight[domCls] = wSum;
+        }
+      }
+      if (voxels.size() > kMinDenseSceneVoxelCount && domSem == SemanticClass::Static) {
         const bool isolatedHighOrOffRoad =
-          (seed.wy > 2.0f || seed.egoX <= -1.5f || std::abs(seed.egoY) >= 4.6f);
-        if (isolatedHighOrOffRoad && clusterCount < 2) {
+          (seed.wy > kIsolatedStaticMinHeightM ||
+           seed.egoX <= kIsolatedStaticMinEgoXM ||
+           std::abs(seed.egoY) >= kIsolatedStaticOffRoadAbsYM);
+        if (isolatedHighOrOffRoad && clusterCount < kMinOffRoadStaticClusterSize) {
           continue;
         }
-        if ((mean.y > 1.35f || std::abs(seed.egoY) >= 4.6f) &&
-            isNearActiveVehicleTrackXZ(tracks, mean.x, mean.z, 4.2f)) {
+        if ((mean.y > kElevatedStaticNearTrackMinYM ||
+             std::abs(seed.egoY) >= kIsolatedStaticOffRoadAbsYM) &&
+            isNearActiveVehicleTrackXZ(
+              tracks, mean.x, mean.z, kStaticNearActiveTrackRadiusM)) {
           continue;
         }
       }
-      if (nearExistingGaussian(gaussianHash_, outGaussians, mean, 0.75f * gfCfg.mergeRadiusM, domSem)) {
+      if (nearExistingGaussian(
+            gaussianHash_, outGaussians, mean,
+            kClusterDuplicateMergeFrac * gfCfg.mergeRadiusM, domSem)) {
         continue;
       }
 

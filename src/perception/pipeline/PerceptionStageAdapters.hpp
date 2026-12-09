@@ -167,8 +167,7 @@ public:
   }
   void onCopyCurrToPrev(VkCommandBuffer cmd) const { bev_.copyCurrToPrev(cmd); }
   void inferBev(const SimConfig&, BevSummary& s, spatial::BevPillarHostView& hv) {
-    s = bev_.readbackSummary();
-    hv = bev_.acquireHostView();
+    s = bev_.readbackSummaryAndHostView(&hv);
   }
   spatial::BevPillarHostView onAcquireHostView() const { return bev_.acquireHostView(); }
   const VulkanBuffer* customCurrBevFeatSSBO() const { return &bev_.currBevFeatSSBO(); }

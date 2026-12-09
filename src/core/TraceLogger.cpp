@@ -1,4 +1,5 @@
 #include "core/TraceLogger.hpp"
+#include "perception/HeadingMath.hpp"
 #include "planning/SafetyCommon.hpp"
 #include <cmath>
 #include <cstdio>
@@ -245,6 +246,10 @@ void TraceLogger::formatFrameJsonTo(std::string& out,
     jw.fieldFloat("z", t.worldPos.z);
     jw.fieldFloat("vx", t.worldVel.x);
     jw.fieldFloat("vz", t.worldVel.z);
+    jw.fieldFloat("yaw", t.yaw);
+    jw.fieldFloat("yaw_sigma_rad", t.yawSigmaRad);
+    jw.fieldFloat("heading_entropy", normalizedHeadingEntropy(t.yawSigmaRad));
+    jw.fieldBool("heading_locked", t.headingLocked);
     jw.fieldFloat("score", t.score);
     jw.fieldFloat("pos_sigma_m", t.posSigmaM);
     jw.fieldBool("low_conf_stage2", t.matchedLowConf);

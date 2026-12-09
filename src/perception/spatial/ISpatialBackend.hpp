@@ -37,6 +37,7 @@ public:
   virtual bool usesVoxelGrid() const noexcept = 0;
   virtual bool producesGaussians() const noexcept = 0;
   virtual bool splatsToVoxels() const noexcept = 0;
+  virtual bool sharesV15WorldModel() const noexcept { return false; }
   virtual void init(const SimConfig& cfg) = 0;
   virtual void reset() = 0;
   virtual void step(const SpatialBackendContext& ctx,

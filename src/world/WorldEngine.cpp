@@ -385,13 +385,21 @@ OBB WorldEngine::getEgoWorldOBB() const {
     };
 }
 
+Mat4 WorldEngine::egoWorldMatrixFor(const EgoState& ego) noexcept {
+    return Mat4::translation(ego.pos) * Mat4::rotY(ego.yaw);
+}
+
+Mat4 WorldEngine::egoSprungWorldMatrixFor(const EgoState& ego) noexcept {
+    // Matches HTML: yaw around world Y, then pitch around local X, roll around local Z
+    return egoWorldMatrixFor(ego) * Mat4::rotX(ego.pitch) * Mat4::rotZ(ego.roll);
+}
+
 Mat4 WorldEngine::getEgoWorldMatrix() const {
-    return Mat4::translation(ego_.pos) * Mat4::rotY(ego_.yaw);
+    return egoWorldMatrixFor(ego_);
 }
 
 Mat4 WorldEngine::getEgoSprungWorldMatrix() const {
-    // Matches HTML: yaw around world Y, then pitch around local X, roll around local Z
-    return getEgoWorldMatrix() * Mat4::rotX(ego_.pitch) * Mat4::rotZ(ego_.roll);
+    return egoSprungWorldMatrixFor(ego_);
 }
 
 void WorldEngine::collectDynamicGroundTruthOBBs(std::vector<OBB>& out) const {
@@ -1229,115 +1237,454 @@ void WorldEngine::buildStaticWorldGeometry(std::vector<SceneVertex>& verts, std:
     }
 }
 
-void WorldEngine::appendDynamicGeometry(std::vector<SceneVertex>& verts, std::vector<uint32_t>& indices,
-                                        bool fsdWireMode, bool includeEgo) const {
-    // 1. Dynamic Traffic Light Lenses (spherical emissive lenses, ALWAYS visible even in FSD mode)
-  constexpr float kSplitHeadLaneZThreshM = 4.5f;
-  constexpr float kStripeOffYM = 0.12f, kStripePadM = 0.04f;
-  constexpr float kStripeHFrac = 0.34f, kStripeEmis = 0.15f;
-  const Vec3 kStripeCol{0.96f, 0.94f, 0.90f};
-  for (const float zArm : {3.2f, 6.2f}) {
-        const SignalPhase ph =
-          signalPhaseForLane((zArm < kSplitHeadLaneZThreshM) ? 1 : 0);
-        const Vec3 rCol = (ph == SignalPhase::Red) ? Vec3{0.96f, 0.24f, 0.24f}
-                                                   : Vec3{0.25f, 0.05f, 0.07f};
-        const Vec3 yCol = (ph == SignalPhase::Yellow)
-                            ? Vec3{0.98f, 0.64f, 0.05f}
-                            : Vec3{0.26f, 0.13f, 0.02f};
-        const Vec3 gCol = (ph == SignalPhase::Green)
-                            ? Vec3{0.08f, 0.78f, 0.52f}
-                            : Vec3{0.02f, 0.18f, 0.09f};
-        const float rEm = (ph == SignalPhase::Red) ? 2.6f : 0.0f;
-        const float yEm = (ph == SignalPhase::Yellow) ? 2.6f : 0.0f;
-        const float gEm = (ph == SignalPhase::Green) ? 2.6f : 0.0f;
-        const float zW = kLoopHalfZ - 6.2f + zArm;
-        appendSphere(verts, indices, Mat4::translation({6.18f, 5.78f, zW}), 0.14f, 8, 12, rCol, 1.0f, rEm, SemanticClass::SignalSign);
-        appendSphere(verts, indices, Mat4::translation({6.18f, 5.40f, zW}), 0.14f, 8, 12, yCol, 1.0f, yEm, SemanticClass::SignalSign);
-        appendSphere(verts, indices, Mat4::translation({6.18f, 5.02f, zW}), 0.14f, 8, 12, gCol, 1.0f, gEm, SemanticClass::SignalSign);
+namespace {
+
+enum class DynColorRole : uint8_t {
+    Fixed = 0,
+    Primary = 1
+};
+
+struct DynMeshTemplate {
+    std::vector<SceneVertex> verts;
+    std::vector<uint32_t> indices;
+    std::vector<DynColorRole> roles;
+};
+
+void appendSignalSphereFast(std::vector<SceneVertex>& outVerts,
+                            std::vector<uint32_t>& outIdx,
+                            const DynMeshTemplate& tpl,
+                            const Vec3& offset,
+                            const Vec3& color,
+                            float emissive) {
+    const size_t nV = tpl.verts.size();
+    const size_t nI = tpl.indices.size();
+    const size_t oldV = outVerts.size();
+    const size_t oldI = outIdx.size();
+    const uint32_t base = static_cast<uint32_t>(oldV);
+    outVerts.resize(oldV + nV);
+    outIdx.resize(oldI + nI);
+
+    const SceneVertex* srcV = tpl.verts.data();
+    SceneVertex* dstV = outVerts.data() + oldV;
+    for (size_t i = 0u; i < nV; ++i) {
+        SceneVertex v = srcV[i];
+        v.px += offset.x;
+        v.py += offset.y;
+        v.pz += offset.z;
+        v.r = color.x;
+        v.g = color.y;
+        v.b = color.z;
+        v.emissive = emissive;
+        dstV[i] = v;
     }
 
-    // 2. Ego Tesla Cybercab (sculpted Robotaxi coupe + panoramic canopy + aero wheel covers)
+    const uint32_t* srcI = tpl.indices.data();
+    uint32_t* dstI = outIdx.data() + oldI;
+    for (size_t i = 0u; i < nI; ++i) {
+        dstI[i] = base + srcI[i];
+    }
+}
+
+void appendRigidTemplate(std::vector<SceneVertex>& outVerts,
+                         std::vector<uint32_t>& outIdx,
+                         const DynMeshTemplate& tpl,
+                         const Mat4& xf,
+                         const Vec3& primaryCol) {
+    const size_t nV = tpl.verts.size();
+    const size_t nI = tpl.indices.size();
+    const size_t oldV = outVerts.size();
+    const size_t oldI = outIdx.size();
+    const uint32_t base = static_cast<uint32_t>(oldV);
+    outVerts.resize(oldV + nV);
+    outIdx.resize(oldI + nI);
+
+    const SceneVertex* srcV = tpl.verts.data();
+    const DynColorRole* roles = tpl.roles.data();
+    SceneVertex* dstV = outVerts.data() + oldV;
+    for (size_t i = 0u; i < nV; ++i) {
+        SceneVertex v = srcV[i];
+        const Vec3 wp = xf.transformPoint({v.px, v.py, v.pz});
+        // Strict rigid rotation+translation preserves pre-baked unit normals without per-vertex sqrt.
+        const Vec3 wn = xf.transformVector({v.nx, v.ny, v.nz});
+        v.px = wp.x;
+        v.py = wp.y;
+        v.pz = wp.z;
+        v.nx = wn.x;
+        v.ny = wn.y;
+        v.nz = wn.z;
+        if (roles[i] == DynColorRole::Primary) {
+            v.r = primaryCol.x;
+            v.g = primaryCol.y;
+            v.b = primaryCol.z;
+        }
+        dstV[i] = v;
+    }
+
+    const uint32_t* srcI = tpl.indices.data();
+    uint32_t* dstI = outIdx.data() + oldI;
+    for (size_t i = 0u; i < nI; ++i) {
+        dstI[i] = base + srcI[i];
+    }
+}
+
+const DynMeshTemplate& signalSphereTemplate() {
+    static const DynMeshTemplate kTpl = []() {
+        constexpr float kLensRadiusM = 0.14f;
+        constexpr int kLensStacks = 8;
+        constexpr int kLensSlices = 12;
+        constexpr float kOpaqueAlpha = 1.0f;
+        constexpr float kZeroEmissive = 0.0f;
+        const Vec3 kDummyCol{1.0f, 1.0f, 1.0f};
+        DynMeshTemplate t;
+        appendSphere(t.verts, t.indices, Mat4::translation({0.0f, 0.0f, 0.0f}),
+                     kLensRadiusM, kLensStacks, kLensSlices, kDummyCol, kOpaqueAlpha,
+                     kZeroEmissive, SemanticClass::SignalSign);
+        t.roles.assign(t.verts.size(), DynColorRole::Primary);
+        return t;
+    }();
+    return kTpl;
+}
+
+const DynMeshTemplate& truckTemplate() {
+    static const DynMeshTemplate kTpl = []() {
+        constexpr float kOpaqueAlpha = 1.0f;
+        constexpr float kZeroEmis = 0.0f;
+        const Vec3 kTireCol{0.08f, 0.10f, 0.13f};
+        const Vec3 kAlloyCol{0.62f, 0.68f, 0.75f};
+        const Vec3 kGlassCol{0.05f, 0.08f, 0.15f};
+        const Vec3 kCargoCol{0.945f, 0.961f, 0.976f};
+        const Vec3 kTailCol{0.94f, 0.22f, 0.22f};
+        const Vec3 kHeadCol{0.94f, 0.97f, 1.0f};
+        const Vec3 kPlaceholderCol{1.0f, 1.0f, 1.0f};
+
+        constexpr float kCabPosY = 1.15f, kCabPosZ = 2.02f;
+        constexpr float kCabBotW = 2.26f, kCabBotL = 1.56f;
+        constexpr float kCabTopW = 2.05f, kCabTopL = 1.28f;
+        constexpr float kCabH = 1.92f, kCabZShift = -0.10f;
+
+        constexpr float kGlassPosY = 1.48f, kGlassPosZ = 2.48f;
+        constexpr float kGlassBotW = 2.04f, kGlassBotL = 0.60f;
+        constexpr float kGlassTopW = 1.92f, kGlassTopL = 0.42f;
+        constexpr float kGlassH = 0.68f, kGlassZShift = -0.08f;
+
+        constexpr float kCargoPosY = 1.72f, kCargoPosZ = -0.78f;
+        constexpr float kCargoW = 2.38f, kCargoH = 2.68f, kCargoL = 4.12f;
+
+        constexpr float kRearBumperPosY = 0.34f, kRearBumperPosZ = -2.83f;
+        constexpr float kRearBumperW = 2.34f, kRearBumperH = 0.22f, kRearBumperL = 0.12f;
+
+        constexpr float kTailPosY = 0.72f, kTailPosZ = -2.86f;
+        constexpr float kTailW = 2.24f, kTailH = 0.18f, kTailL = 0.08f, kTailEmis = 2.2f;
+
+        constexpr float kHeadPosY = 0.56f, kHeadPosZ = 2.80f;
+        constexpr float kHeadW = 2.02f, kHeadH = 0.14f, kHeadL = 0.08f, kHeadEmis = 1.4f;
+
+        constexpr float kWheelY = 0.44f, kTireRadius = 0.44f, kTireWidth = 0.30f;
+        constexpr float kAxleZCoords[3] = {-1.95f, -0.65f, 1.95f};
+        constexpr float kAxleXCoords[2] = {-1.08f, 1.08f};
+
+        DynMeshTemplate t;
+        appendFrustumBox(t.verts, t.indices, Mat4::translation({0.0f, kCabPosY, kCabPosZ}),
+                         {kCabBotW, kCabBotL}, {kCabTopW, kCabTopL}, kCabH, kCabZShift,
+                         kPlaceholderCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+        const size_t primaryVertEnd = t.verts.size();
+
+        appendFrustumBox(t.verts, t.indices, Mat4::translation({0.0f, kGlassPosY, kGlassPosZ}),
+                         {kGlassBotW, kGlassBotL}, {kGlassTopW, kGlassTopL}, kGlassH, kGlassZShift,
+                         kGlassCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+        appendBox(t.verts, t.indices, Mat4::translation({0.0f, kCargoPosY, kCargoPosZ}),
+                  {kCargoW, kCargoH, kCargoL}, kCargoCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+        appendBox(t.verts, t.indices, Mat4::translation({0.0f, kRearBumperPosY, kRearBumperPosZ}),
+                  {kRearBumperW, kRearBumperH, kRearBumperL}, kTireCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+        appendBox(t.verts, t.indices, Mat4::translation({0.0f, kTailPosY, kTailPosZ}),
+                  {kTailW, kTailH, kTailL}, kTailCol, kOpaqueAlpha, kTailEmis, SemanticClass::Vehicle);
+        appendBox(t.verts, t.indices, Mat4::translation({0.0f, kHeadPosY, kHeadPosZ}),
+                  {kHeadW, kHeadH, kHeadL}, kHeadCol, kOpaqueAlpha, kHeadEmis, SemanticClass::Vehicle);
+        for (const float zAx : kAxleZCoords) {
+            for (const float xAx : kAxleXCoords) {
+                appendWheelAssembly(t.verts, t.indices, Mat4::translation({xAx, kWheelY, zAx}),
+                                    kTireRadius, kTireWidth, kTireCol, kAlloyCol, SemanticClass::Vehicle);
+            }
+        }
+        t.roles.assign(t.verts.size(), DynColorRole::Fixed);
+        for (size_t i = 0u; i < primaryVertEnd; ++i) {
+            t.roles[i] = DynColorRole::Primary;
+        }
+        return t;
+    }();
+    return kTpl;
+}
+
+DynMeshTemplate buildPassengerVehicleTemplate(float h, float len) {
+    constexpr float kOpaqueAlpha = 1.0f;
+    constexpr float kZeroEmis = 0.0f;
+    constexpr float kHalf = 0.5f;
+    const Vec3 kTireCol{0.08f, 0.10f, 0.13f};
+    const Vec3 kAlloyCol{0.62f, 0.68f, 0.75f};
+    const Vec3 kGlassCol{0.05f, 0.08f, 0.15f};
+    const Vec3 kHeadCol{0.94f, 0.97f, 1.0f};
+    const Vec3 kTailCol{0.95f, 0.20f, 0.20f};
+    const Vec3 kPlaceholderCol{1.0f, 1.0f, 1.0f};
+
+    constexpr float kBodyYFrac = 0.37f, kBodyYOff = 0.12f;
+    constexpr float kBodyBotW = 1.88f, kBodyTopW = 1.76f, kBodyTopLScale = 0.93f;
+    constexpr float kBodyHFrac = 0.46f, kBodyZShift = -0.05f;
+
+    constexpr float kCabinYFrac = 0.78f, kCabinYOff = 0.06f, kCabinZOff = -0.22f;
+    constexpr float kCabinBotW = 1.66f, kCabinBotLFrac = 0.56f;
+    constexpr float kCabinTopW = 1.34f, kCabinTopLFrac = 0.36f;
+    constexpr float kCabinHFrac = 0.44f, kCabinZShift = -0.10f;
+
+    constexpr float kHeadYFrac = 0.42f, kHeadYOff = 0.12f, kHeadZPad = 0.01f;
+    constexpr float kHeadW = 1.62f, kHeadH = 0.10f, kHeadL = 0.06f, kHeadEmis = 1.5f;
+
+    constexpr float kTailYFrac = 0.48f, kTailYOff = 0.10f, kTailZPad = 0.02f;
+    constexpr float kTailW = 1.66f, kTailH = 0.11f, kTailL = 0.06f, kTailEmis = 1.9f;
+
+    constexpr float kAxleZFrac = 0.30f;
+    constexpr float kAxleXAbs = 0.86f;
+    constexpr float kWheelY = 0.34f, kTireRadius = 0.34f, kTireWidth = 0.24f;
+
+    DynMeshTemplate t;
+    appendFrustumBox(t.verts, t.indices, Mat4::translation({0.0f, h * kBodyYFrac + kBodyYOff, 0.0f}),
+                     {kBodyBotW, len}, {kBodyTopW, len * kBodyTopLScale}, h * kBodyHFrac, kBodyZShift,
+                     kPlaceholderCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+    const size_t primaryVertEnd = t.verts.size();
+
+    appendFrustumBox(t.verts, t.indices, Mat4::translation({0.0f, h * kCabinYFrac + kCabinYOff, kCabinZOff}),
+                     {kCabinBotW, len * kCabinBotLFrac}, {kCabinTopW, len * kCabinTopLFrac},
+                     h * kCabinHFrac, kCabinZShift, kGlassCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Vehicle);
+    appendBox(t.verts, t.indices,
+              Mat4::translation({0.0f, h * kHeadYFrac + kHeadYOff, len * kHalf + kHeadZPad}),
+              {kHeadW, kHeadH, kHeadL}, kHeadCol, kOpaqueAlpha, kHeadEmis, SemanticClass::Vehicle);
+    appendBox(t.verts, t.indices,
+              Mat4::translation({0.0f, h * kTailYFrac + kTailYOff, -len * kHalf - kTailZPad}),
+              {kTailW, kTailH, kTailL}, kTailCol, kOpaqueAlpha, kTailEmis, SemanticClass::Vehicle);
+    const float axleZ[2] = {-len * kAxleZFrac, len * kAxleZFrac};
+    const float axleX[2] = {-kAxleXAbs, kAxleXAbs};
+    for (const float zAx : axleZ) {
+        for (const float xAx : axleX) {
+            appendWheelAssembly(t.verts, t.indices, Mat4::translation({xAx, kWheelY, zAx}),
+                                kTireRadius, kTireWidth, kTireCol, kAlloyCol, SemanticClass::Vehicle);
+        }
+    }
+    t.roles.assign(t.verts.size(), DynColorRole::Fixed);
+    for (size_t i = 0u; i < primaryVertEnd; ++i) {
+        t.roles[i] = DynColorRole::Primary;
+    }
+    return t;
+}
+
+const DynMeshTemplate& suvTemplate() {
+    constexpr float kSuvHeightM = 1.58f;
+    constexpr float kSuvLengthM = 4.55f;
+    static const DynMeshTemplate kTpl = buildPassengerVehicleTemplate(kSuvHeightM, kSuvLengthM);
+    return kTpl;
+}
+
+const DynMeshTemplate& sedanTemplate() {
+    constexpr float kSedanHeightM = 1.38f;
+    constexpr float kSedanLengthM = 4.35f;
+    static const DynMeshTemplate kTpl = buildPassengerVehicleTemplate(kSedanHeightM, kSedanLengthM);
+    return kTpl;
+}
+
+const DynMeshTemplate& pedBodyHeadTemplate() {
+    static const DynMeshTemplate kTpl = []() {
+        constexpr float kOpaqueAlpha = 1.0f;
+        constexpr float kZeroEmis = 0.0f;
+        const Vec3 kSkinCol{0.97f, 0.75f, 0.54f};
+        const Vec3 kPlaceholderCol{1.0f, 1.0f, 1.0f};
+        constexpr float kTorsoY = 1.04f, kTorsoBotW = 0.34f, kTorsoBotD = 0.20f;
+        constexpr float kTorsoTopW = 0.42f, kTorsoTopD = 0.24f, kTorsoH = 0.58f;
+        constexpr float kNeckY = 1.37f, kNeckTopR = 0.07f, kNeckBotR = 0.08f, kNeckH = 0.10f;
+        constexpr int kNeckSegs = 10;
+        constexpr float kHeadY = 1.54f, kHeadR = 0.135f;
+        constexpr int kHeadStacks = 10, kHeadSlices = 12;
+
+        DynMeshTemplate t;
+        appendFrustumBox(t.verts, t.indices, Mat4::translation({0.0f, kTorsoY, 0.0f}),
+                         {kTorsoBotW, kTorsoBotD}, {kTorsoTopW, kTorsoTopD}, kTorsoH, 0.0f,
+                         kPlaceholderCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        const size_t torsoVertEnd = t.verts.size();
+        appendCylinderY(t.verts, t.indices, Mat4::translation({0.0f, kNeckY, 0.0f}),
+                        kNeckTopR, kNeckBotR, kNeckH, kNeckSegs,
+                        kSkinCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        appendSphere(t.verts, t.indices, Mat4::translation({0.0f, kHeadY, 0.0f}),
+                     kHeadR, kHeadStacks, kHeadSlices,
+                     kSkinCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        t.roles.assign(t.verts.size(), DynColorRole::Fixed);
+        for (size_t i = 0u; i < torsoVertEnd; ++i) {
+            t.roles[i] = DynColorRole::Primary;
+        }
+        return t;
+    }();
+    return kTpl;
+}
+
+const DynMeshTemplate& pedLegShoeTemplate() {
+    static const DynMeshTemplate kTpl = []() {
+        constexpr float kOpaqueAlpha = 1.0f;
+        constexpr float kZeroEmis = 0.0f;
+        const Vec3 kShoeCol{0.08f, 0.10f, 0.14f};
+        const Vec3 kPlaceholderCol{1.0f, 1.0f, 1.0f};
+        constexpr float kLegY = -0.34f, kLegTopR = 0.075f, kLegBotR = 0.062f, kLegH = 0.66f;
+        constexpr int kLegSegs = 10;
+        constexpr float kShoeY = -0.68f, kShoeZ = 0.04f;
+        constexpr float kShoeW = 0.11f, kShoeH = 0.08f, kShoeL = 0.20f;
+
+        DynMeshTemplate t;
+        appendCylinderY(t.verts, t.indices, Mat4::translation({0.0f, kLegY, 0.0f}),
+                        kLegTopR, kLegBotR, kLegH, kLegSegs,
+                        kPlaceholderCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        const size_t legVertEnd = t.verts.size();
+        appendBox(t.verts, t.indices, Mat4::translation({0.0f, kShoeY, kShoeZ}),
+                  {kShoeW, kShoeH, kShoeL}, kShoeCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        t.roles.assign(t.verts.size(), DynColorRole::Fixed);
+        for (size_t i = 0u; i < legVertEnd; ++i) {
+            t.roles[i] = DynColorRole::Primary;
+        }
+        return t;
+    }();
+    return kTpl;
+}
+
+const DynMeshTemplate& pedArmHandTemplate() {
+    static const DynMeshTemplate kTpl = []() {
+        constexpr float kOpaqueAlpha = 1.0f;
+        constexpr float kZeroEmis = 0.0f;
+        const Vec3 kSkinCol{0.97f, 0.75f, 0.54f};
+        const Vec3 kPlaceholderCol{1.0f, 1.0f, 1.0f};
+        constexpr float kArmY = -0.24f, kArmTopR = 0.055f, kArmBotR = 0.048f, kArmH = 0.48f;
+        constexpr int kArmSegs = 10;
+        constexpr float kHandY = -0.50f, kHandR = 0.052f;
+        constexpr int kHandStacks = 6, kHandSlices = 8;
+
+        DynMeshTemplate t;
+        appendCylinderY(t.verts, t.indices, Mat4::translation({0.0f, kArmY, 0.0f}),
+                        kArmTopR, kArmBotR, kArmH, kArmSegs,
+                        kPlaceholderCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        const size_t armVertEnd = t.verts.size();
+        appendSphere(t.verts, t.indices, Mat4::translation({0.0f, kHandY, 0.0f}),
+                     kHandR, kHandStacks, kHandSlices,
+                     kSkinCol, kOpaqueAlpha, kZeroEmis, SemanticClass::Pedestrian);
+        t.roles.assign(t.verts.size(), DynColorRole::Fixed);
+        for (size_t i = 0u; i < armVertEnd; ++i) {
+            t.roles[i] = DynColorRole::Primary;
+        }
+        return t;
+    }();
+    return kTpl;
+}
+
+} // namespace
+
+void WorldEngine::appendDynamicGeometry(std::vector<SceneVertex>& verts, std::vector<uint32_t>& indices,
+                                        bool fsdWireMode, bool includeEgo,
+                                        const VisualWorldPoseView* visualPose) const {
+    // 1. Dynamic Traffic Light Lenses (spherical emissive lenses, ALWAYS visible even in FSD mode)
+    constexpr float kSplitHeadLaneZThreshM = 4.5f;
+    constexpr float kSignalArmOffsets[2] = {3.2f, 6.2f};
+    constexpr float kSignalBaseZOffsetM = 6.2f;
+    constexpr float kLensX = 6.18f;
+    constexpr float kRedLensY = 5.78f, kYellowLensY = 5.40f, kGreenLensY = 5.02f;
+    constexpr float kLensActiveEmissive = 2.6f;
+    constexpr float kLensIdleEmissive = 0.0f;
+    constexpr float kStripeOffYM = 0.12f, kStripePadM = 0.04f;
+    constexpr float kStripeHFrac = 0.34f, kStripeEmis = 0.15f;
+    constexpr float kDoubleExtent = 2.0f;
+    constexpr float kOpaqueAlpha = 1.0f;
+    constexpr float kZeroEmis = 0.0f;
+    constexpr float kHipY = 0.72f, kHipSideX = 0.11f;
+    constexpr float kShoulderY = 1.28f, kShoulderSideX = 0.25f;
+
+    const Vec3 kStripeCol{0.96f, 0.94f, 0.90f};
+    const Vec3 kRedActive{0.96f, 0.24f, 0.24f}, kRedIdle{0.25f, 0.05f, 0.07f};
+    const Vec3 kYellowActive{0.98f, 0.64f, 0.05f}, kYellowIdle{0.26f, 0.13f, 0.02f};
+    const Vec3 kGreenActive{0.08f, 0.78f, 0.52f}, kGreenIdle{0.02f, 0.18f, 0.09f};
+
+    const DynMeshTemplate& lensTpl = signalSphereTemplate();
+    for (const float zArm : kSignalArmOffsets) {
+        const SignalPhase ph =
+            signalPhaseForLane((zArm < kSplitHeadLaneZThreshM) ? 1 : 0);
+        const Vec3 rCol = (ph == SignalPhase::Red) ? kRedActive : kRedIdle;
+        const Vec3 yCol = (ph == SignalPhase::Yellow) ? kYellowActive : kYellowIdle;
+        const Vec3 gCol = (ph == SignalPhase::Green) ? kGreenActive : kGreenIdle;
+        const float rEm = (ph == SignalPhase::Red) ? kLensActiveEmissive : kLensIdleEmissive;
+        const float yEm = (ph == SignalPhase::Yellow) ? kLensActiveEmissive : kLensIdleEmissive;
+        const float gEm = (ph == SignalPhase::Green) ? kLensActiveEmissive : kLensIdleEmissive;
+        const float zW = kLoopHalfZ - kSignalBaseZOffsetM + zArm;
+        appendSignalSphereFast(verts, indices, lensTpl, {kLensX, kRedLensY, zW}, rCol, rEm);
+        appendSignalSphereFast(verts, indices, lensTpl, {kLensX, kYellowLensY, zW}, yCol, yEm);
+        appendSignalSphereFast(verts, indices, lensTpl, {kLensX, kGreenLensY, zW}, gCol, gEm);
+    }
+
+    // 2. Ego Tesla Cybercab (prebaked coupe loft + state-dependent LEDs + articulated wheels)
     if (includeEgo) {
-        appendCybercabVehicleMesh(verts, indices, ego_, getEgoWorldMatrix(), getEgoSprungWorldMatrix(), fsdWireMode);
+        const EgoState& egoPose = (visualPose && visualPose->ego) ? *visualPose->ego : ego_;
+        appendCybercabVehicleMesh(verts, indices, egoPose, egoWorldMatrixFor(egoPose),
+                                  egoSprungWorldMatrixFor(egoPose), fsdWireMode);
     }
 
     if (fsdWireMode) return;
 
-  for (const auto& uo : unknownObstacles_) {
-    const Mat4 um =
-      Mat4::translation({uo.cx, uo.cy, uo.cz}) * Mat4::rotY(uo.yaw);
-    appendBox(verts, indices, um, {uo.hx * 2.0f, uo.hy * 2.0f, uo.hz * 2.0f},
-              uo.color, 1.0f, 0.0f, SemanticClass::Static);
-    if (uo.hazardStripe) {
-      appendBox(verts, indices,
-                um * Mat4::translation({0.0f, kStripeOffYM, 0.0f}),
-                {uo.hx * 2.0f + kStripePadM, uo.hy * kStripeHFrac,
-                 uo.hz * 2.0f + kStripePadM},
-                kStripeCol, 1.0f, kStripeEmis, SemanticClass::Static);
-    }
-  }
-
-    // 3. AI Traffic Vehicles (tapered cabins, glass, wheel assemblies, emissive headlights & taillights)
-    for (const auto& v : vehicles_) {
-        const Mat4 vm = Mat4::translation(v.pos) * Mat4::rotY(v.yaw);
-        const Vec3 tireCol{0.08f, 0.10f, 0.13f};
-        const Vec3 alloyCol{0.62f, 0.68f, 0.75f};
-        const Vec3 glassCol{0.05f, 0.08f, 0.15f};
-        if (v.type == "truck") {
-            appendFrustumBox(verts, indices, vm * Mat4::translation({0.0f, 1.15f, 2.02f}),
-                             {2.26f, 1.56f}, {2.05f, 1.28f}, 1.92f, -0.10f, v.color, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendFrustumBox(verts, indices, vm * Mat4::translation({0.0f, 1.48f, 2.48f}),
-                             {2.04f, 0.60f}, {1.92f, 0.42f}, 0.68f, -0.08f, glassCol, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, 1.72f, -0.78f}), {2.38f, 2.68f, 4.12f}, {0.945f, 0.961f, 0.976f}, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, 0.34f, -2.83f}), {2.34f, 0.22f, 0.12f}, tireCol, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, 0.72f, -2.86f}), {2.24f, 0.18f, 0.08f}, {0.94f, 0.22f, 0.22f}, 1.0f, 2.2f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, 0.56f, 2.80f}), {2.02f, 0.14f, 0.08f}, {0.94f, 0.97f, 1.0f}, 1.0f, 1.4f, SemanticClass::Vehicle);
-            for (const float zAx : {-1.95f, -0.65f, 1.95f}) {
-                for (const float xAx : {-1.08f, 1.08f}) {
-                    appendWheelAssembly(verts, indices, vm * Mat4::translation({xAx, 0.44f, zAx}), 0.44f, 0.30f, tireCol, alloyCol, SemanticClass::Vehicle);
-                }
-            }
-        } else {
-            const float h = (v.type == "suv") ? 1.58f : 1.38f;
-            const float len = (v.type == "suv") ? 4.55f : 4.35f;
-            appendFrustumBox(verts, indices, vm * Mat4::translation({0.0f, h * 0.37f + 0.12f, 0.0f}),
-                             {1.88f, len}, {1.76f, len * 0.93f}, h * 0.46f, -0.05f, v.color, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendFrustumBox(verts, indices, vm * Mat4::translation({0.0f, h * 0.78f + 0.06f, -0.22f}),
-                             {1.66f, len * 0.56f}, {1.34f, len * 0.36f}, h * 0.44f, -0.10f, glassCol, 1.0f, 0.0f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, h * 0.42f + 0.12f, len * 0.5f + 0.01f}),
-                      {1.62f, 0.10f, 0.06f}, {0.94f, 0.97f, 1.0f}, 1.0f, 1.5f, SemanticClass::Vehicle);
-            appendBox(verts, indices, vm * Mat4::translation({0.0f, h * 0.48f + 0.10f, -len * 0.5f - 0.02f}),
-                      {1.66f, 0.11f, 0.06f}, {0.95f, 0.20f, 0.20f}, 1.0f, 1.9f, SemanticClass::Vehicle);
-            for (const float zAx : {-len * 0.30f, len * 0.30f}) {
-                for (const float xAx : {-0.86f, 0.86f}) {
-                    appendWheelAssembly(verts, indices, vm * Mat4::translation({xAx, 0.34f, zAx}), 0.34f, 0.24f, tireCol, alloyCol, SemanticClass::Vehicle);
-                }
-            }
+    for (const auto& uo : unknownObstacles_) {
+        const Mat4 um = Mat4::translation({uo.cx, uo.cy, uo.cz}) * Mat4::rotY(uo.yaw);
+        appendBox(verts, indices, um,
+                  {uo.hx * kDoubleExtent, uo.hy * kDoubleExtent, uo.hz * kDoubleExtent},
+                  uo.color, kOpaqueAlpha, kZeroEmis, SemanticClass::Static);
+        if (uo.hazardStripe) {
+            appendBox(verts, indices,
+                      um * Mat4::translation({0.0f, kStripeOffYM, 0.0f}),
+                      {uo.hx * kDoubleExtent + kStripePadM, uo.hy * kStripeHFrac,
+                       uo.hz * kDoubleExtent + kStripePadM},
+                      kStripeCol, kOpaqueAlpha, kStripeEmis, SemanticClass::Static);
         }
     }
 
-    // 4. Articulated Pedestrians (spherical heads, tapered torso, shoulder/hip-pivoted cylindrical limbs)
-    for (const auto& p : pedestrians_) {
-        const Mat4 pm = Mat4::translation({p.x, 0.0f, p.z}) * Mat4::rotY(p.yaw);
-        const Vec3 skinCol{0.97f, 0.75f, 0.54f};
-        const Vec3 shoeCol{0.08f, 0.10f, 0.14f};
-        appendFrustumBox(verts, indices, pm * Mat4::translation({0.0f, 1.04f, 0.0f}),
-                         {0.34f, 0.20f}, {0.42f, 0.24f}, 0.58f, 0.0f, p.shirtColor, 1.0f, 0.0f, SemanticClass::Pedestrian);
-        appendCylinderY(verts, indices, pm * Mat4::translation({0.0f, 1.37f, 0.0f}), 0.07f, 0.08f, 0.10f, 10, skinCol, 1.0f, 0.0f, SemanticClass::Pedestrian);
-        appendSphere(verts, indices, pm * Mat4::translation({0.0f, 1.54f, 0.0f}), 0.135f, 10, 12, skinCol, 1.0f, 0.0f, SemanticClass::Pedestrian);
-        // Legs pivoting around hip (y = 0.72)
+    // 3. AI Traffic Vehicles (prebaked rigid local templates transformed without per-vertex trig/sqrt)
+    const DynMeshTemplate& truckTpl = truckTemplate();
+    const DynMeshTemplate& suvTpl = suvTemplate();
+    const DynMeshTemplate& sedanTpl = sedanTemplate();
+    const bool useVisualVeh =
+        (visualPose && visualPose->vehicles && visualPose->vehicleCount == vehicles_.size());
+    for (size_t vi = 0u; vi < vehicles_.size(); ++vi) {
+        const auto& v = vehicles_[vi];
+        const Vec3& vPos = useVisualVeh ? visualPose->vehicles[vi].pos : v.pos;
+        const float vYaw = useVisualVeh ? visualPose->vehicles[vi].yaw : v.yaw;
+        const Mat4 vm = Mat4::translation(vPos) * Mat4::rotY(vYaw);
+        const DynMeshTemplate& tpl =
+            (v.type == "truck") ? truckTpl : ((v.type == "suv") ? suvTpl : sedanTpl);
+        appendRigidTemplate(verts, indices, tpl, vm, v.color);
+    }
+
+    // 4. Articulated Pedestrians (prebaked rigid torso/head, legs/shoes, arms/hands)
+    const DynMeshTemplate& bodyTpl = pedBodyHeadTemplate();
+    const DynMeshTemplate& legTpl = pedLegShoeTemplate();
+    const DynMeshTemplate& armTpl = pedArmHandTemplate();
+    const bool useVisualPed =
+        (visualPose && visualPose->pedestrians && visualPose->pedestrianCount == pedestrians_.size());
+    for (size_t pi = 0u; pi < pedestrians_.size(); ++pi) {
+        const auto& p = pedestrians_[pi];
+        const float px = useVisualPed ? visualPose->pedestrians[pi].x : p.x;
+        const float pz = useVisualPed ? visualPose->pedestrians[pi].z : p.z;
+        const float pYaw = useVisualPed ? visualPose->pedestrians[pi].yaw : p.yaw;
+        const float legAngle = useVisualPed ? visualPose->pedestrians[pi].legAngle : p.legAngle;
+        const float armAngle = useVisualPed ? visualPose->pedestrians[pi].armAngle : p.armAngle;
+
+        const Mat4 pm = Mat4::translation({px, 0.0f, pz}) * Mat4::rotY(pYaw);
+        appendRigidTemplate(verts, indices, bodyTpl, pm, p.shirtColor);
         for (const int side : {-1, 1}) {
-            const float ang = static_cast<float>(side) * p.legAngle;
-            const Mat4 legMat = pm * Mat4::translation({static_cast<float>(side) * 0.11f, 0.72f, 0.0f}) * Mat4::rotX(ang);
-            appendCylinderY(verts, indices, legMat * Mat4::translation({0.0f, -0.34f, 0.0f}), 0.075f, 0.062f, 0.66f, 10, p.pantsColor, 1.0f, 0.0f, SemanticClass::Pedestrian);
-            appendBox(verts, indices, legMat * Mat4::translation({0.0f, -0.68f, 0.04f}), {0.11f, 0.08f, 0.20f}, shoeCol, 1.0f, 0.0f, SemanticClass::Pedestrian);
+            const float sF = static_cast<float>(side);
+            const Mat4 legMat = pm * Mat4::translation({sF * kHipSideX, kHipY, 0.0f}) *
+                                Mat4::rotX(sF * legAngle);
+            appendRigidTemplate(verts, indices, legTpl, legMat, p.pantsColor);
         }
-        // Arms pivoting around shoulder (y = 1.28)
         for (const int side : {-1, 1}) {
-            const float ang = static_cast<float>(side) * p.armAngle;
-            const Mat4 armMat = pm * Mat4::translation({static_cast<float>(side) * 0.25f, 1.28f, 0.0f}) * Mat4::rotX(ang);
-            appendCylinderY(verts, indices, armMat * Mat4::translation({0.0f, -0.24f, 0.0f}), 0.055f, 0.048f, 0.48f, 10, p.shirtColor, 1.0f, 0.0f, SemanticClass::Pedestrian);
-            appendSphere(verts, indices, armMat * Mat4::translation({0.0f, -0.50f, 0.0f}), 0.052f, 6, 8, skinCol, 1.0f, 0.0f, SemanticClass::Pedestrian);
+            const float sF = static_cast<float>(side);
+            const Mat4 armMat = pm * Mat4::translation({sF * kShoulderSideX, kShoulderY, 0.0f}) *
+                                Mat4::rotX(sF * armAngle);
+            appendRigidTemplate(verts, indices, armTpl, armMat, p.shirtColor);
         }
     }
 }

@@ -1,4 +1,5 @@
 #include "planning/v15/AutoregressivePolicy.hpp"
+#include "perception/HeadingMath.hpp"
 #include "perception/v15/RoadGaussianSoA.hpp"
 #include "perception/spatial/SpatialObstacleView.hpp"
 #include "planning/RssCorridor.hpp"
@@ -31,6 +32,12 @@ constexpr float kLane0NearMaxFwdM = 26.0f;
 constexpr float kCorridorExtraLenM = 4.0f;
 constexpr float kCorridorGroundYM = 0.08f;
 constexpr float kMinSigmaSpeedScale = 0.65f;
+constexpr float kPosSigmaPadScale = 0.15f;
+constexpr float kPosSigmaPadMaxM = 0.45f;
+constexpr float kAutoregYawPadLenFrac = 0.12f;
+constexpr float kAutoregYawPadSigScale = 0.20f;
+constexpr float kAutoregYawPadMaxAngleRad = 0.30f;
+constexpr float kAutoregYawPadMaxM = 0.08f;
 } // namespace
 
 float AutoregressivePolicy::clampToMiddleOfLane(float lat, const V15PolicyConfig& p) {
@@ -281,8 +288,20 @@ void AutoregressivePolicy::plan(const SimConfig& cfg, WorldEngine& world,
                         d = std::min({d, std::hypot(wpObb.x - hxP, wpObb.z - hzP), std::hypot(wpFront.x - hxP, wpFront.z - hzP)});
                     }
                 }
-                const float baseR = (tr.semantic == SemanticClass::Pedestrian) ? kTrackPedRadM : (ego.hx + tr.halfExtents.x + p.vehClearancePadM);
-                const float r = baseR + clampf(tr.posSigmaM * 0.15f, 0.0f, 0.45f);
+                const float baseR = (tr.semantic == SemanticClass::Pedestrian)
+                    ? kTrackPedRadM : (ego.hx + tr.halfExtents.x + p.vehClearancePadM);
+                float yawUncPad = kZeroHalfExtentM;
+                if (tr.semantic == SemanticClass::Vehicle) {
+                    const float sigForPad = safeHighEntropySigmaRad(tr.yawSigmaRad);
+                    const float dYaw = headingUncertaintyAngleRad(
+                        sigForPad, kAutoregYawPadSigScale, kAutoregYawPadMaxAngleRad);
+                    yawUncPad = clampf(
+                        kAutoregYawPadLenFrac * tr.halfExtents.z * std::sin(dYaw),
+                        kZeroHalfExtentM, kAutoregYawPadMaxM);
+                }
+                const float r = baseR +
+                    clampf(tr.posSigmaM * kPosSigmaPadScale, kZeroHalfExtentM, kPosSigmaPadMaxM) +
+                    yawUncPad;
                 if (d < r) {
                     obsCost += (r - d) * ((tr.semantic == SemanticClass::Pedestrian) ? kTrackPedCostGain : kTrackVehCostGain);
                     const float bumGap = std::max(0.0f, distAlong - ((tr.semantic == SemanticClass::Vehicle) ? tr.halfExtents.z : 0.0f));
